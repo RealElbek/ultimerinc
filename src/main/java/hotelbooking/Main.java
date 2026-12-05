@@ -1,4 +1,4 @@
-// P07 · Hotel booking: the P06 app behind an HTTP API, with its reservations in PostgreSQL.
+// P08 · Hotel booking: the P07 API with a Redis cache for the free-room search.
 // mvn -q spring-boot:run                              -> the API on http://localhost:5080 (first: docker compose up -d)
 // java -jar target/hotel-booking-1.0.jar --demo       -> the P06 demo, with the data in lists (after mvn -q package)
 // java -jar target/hotel-booking-1.0.jar --race       -> two guests book the same room at the same moment
@@ -7,7 +7,10 @@ package hotelbooking;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.stream.Collectors;
+import hotelbooking.api.AvailabilityCache;
+import hotelbooking.api.CountingReservationStore;
 import hotelbooking.api.HotelApi;
+import hotelbooking.api.Stats;
 import hotelbooking.notifications.internal.EmailNotificationSender;
 import hotelbooking.reservations.BookingResult;
 import hotelbooking.reservations.BookingService;
@@ -24,9 +27,11 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
-// Spring Boot starts the web server and connects to PostgreSQL (application.properties);
+// Spring Boot starts the web server and connects to PostgreSQL and Redis (application.properties);
 // hotelApi below is the wiring that hands it the endpoints.
 @SpringBootConfiguration
 @EnableAutoConfiguration
@@ -48,17 +53,24 @@ public class Main {
 
     // The wiring for the web app.
     @Bean
-    HotelApi hotelApi(EntityManager db, TransactionTemplate transactions) {
+    HotelApi hotelApi(EntityManager db, TransactionTemplate transactions, StringRedisTemplate redis) {
         List<Room> rooms = new PostgresRoomCatalog(db).all();
         EmailNotificationSender email = new EmailNotificationSender();
-        // One request: a fresh store in its own transaction; save what changed at the end.
+        Stats stats = new Stats();
+        try (RedisConnection connection = redis.getRequiredConnectionFactory().getConnection()) {
+            connection.ping(); // stop here if Redis is not running
+        }
+        // My improvement: HOTEL_CACHE=off switches the cache off (see api/NoCache.java).
+        boolean cacheOff = "off".equalsIgnoreCase(System.getenv("HOTEL_CACHE"));
+        AvailabilityCache cache = new AvailabilityCache(cacheOff ? new hotelbooking.api.NoCache() : new AvailabilityCache.RedisKeyValueStore(redis));
+        // One request: a fresh store in its own transaction, counted for GET /stats; save what changed at the end.
         HotelApi.UnitOfWork unitOfWork = work -> transactions.execute(transaction -> {
             PostgresReservationStore store = new PostgresReservationStore(db, rooms);
-            var result = work.apply(new BookingService(rooms, store, email));
+            var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), email));
             store.saveChanges();
             return result;
         });
-        return new HotelApi(rooms, unitOfWork);
+        return new HotelApi(rooms, unitOfWork, stats, cache);
     }
 
     static void runDemo() {

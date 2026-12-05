@@ -9,6 +9,7 @@ One app, improved practice by practice. Every practice is one commit with a git 
 | P05 | Contexts | Docs only: quality scenarios S1–S6, four bounded contexts, rule owners, context map | [P05](docs/practice-log/P05.md) |
 | P06 | Modules | Four modules with public contracts + internal code, ArchUnit border tests, ADR-001 | [P06](docs/practice-log/P06.md) |
 | P07 | API + PostgreSQL | HTTP API (3 endpoints, problem details, pagination), PostgreSQL store, Docker, 27 tests | [P07](docs/practice-log/P07.md) |
+| P08 | Cache the search | Redis cache-aside (TTL + version invalidation), /stats, measurement tool, HOTEL_CACHE=off switch, 30 tests | [P08](docs/practice-log/P08.md) |
 
 ## Run (from P07: Spring Boot + Docker)
 ```bash

@@ -75,3 +75,8 @@ It depends on the `ReservationStore` interface (P04). The PostgreSQL store keeps
 
 ## What is still wrong
 The race: `hasOverlap` then `save` is still check-then-act. Two requests (or two copies of the app) can both see "free". P09.
+
+# P08 design notes
+- **Cache-aside, TTL 30 s, version key.** Search reads Redis first; a miss reads PostgreSQL and stores "R7,R8". Book/cancel raise `availability:version`, which is part of every key.
+- **Stale result**: without invalidation, a search within 30 s of Maya's booking still showed R7. Harmless for the rule (booking reads PostgreSQL → 409) but confusing for guests. Invalidation fixes it.
+- **Measured** (my Mac): queries 2,000 → 2, p95 8.2 → 5.4 ms. Decision in ADR-002.

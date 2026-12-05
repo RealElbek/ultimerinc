@@ -27,7 +27,18 @@ class MyApiEdgeCaseTests {
     // Same set-up as the course's ApiTests: the API with an in-memory store, no network.
     static MockMvc newApp() {
         BookingService service = new BookingService(ROOMS, new InMemoryReservationStore(), new EmailNotificationSender());
-        return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS, work -> work.apply(service))).build();
+        // From P08 the API also takes the stats and the cache; NoCache keeps these tests about the API only.
+        return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS, work -> work.apply(service),
+            new hotelbooking.api.Stats(), new hotelbooking.api.AvailabilityCache(new hotelbooking.api.NoCache()))).build();
+    }
+
+    // P08: with the cache switched off, a booking still makes the room disappear from the search.
+    @Test
+    void searchIsCorrectWithTheCacheSwitchedOff() throws Exception {
+        MockMvc app = newApp();
+        app.perform(get("/rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14")).andExpect(jsonPath("$.rooms.length()").value(2));
+        app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA_R9.replace("R9", "R7"))).andExpect(status().isCreated());
+        app.perform(get("/rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14")).andExpect(jsonPath("$.rooms.length()").value(1));
     }
 
     @Test

@@ -14,6 +14,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -27,9 +28,10 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-// The HTTP API: three endpoints that turn HTTP requests into BookingService calls and back. It lives
-// outside the four modules and uses only their public contracts; Main decides which store the
-// endpoints use, through the unit of work.
+// The HTTP API: three endpoints that turn HTTP requests into BookingService calls and back,
+// GET /stats with what the searches cost, and the cache for the search. It lives outside the four
+// modules and uses only their public contracts; Main decides which store the endpoints use,
+// through the unit of work.
 @RestController
 public class HotelApi {
     // Runs one request's work with a BookingService, then saves whatever changed.
@@ -50,10 +52,14 @@ public class HotelApi {
 
     private final List<Room> rooms;
     private final UnitOfWork unitOfWork;
+    private final Stats stats;
+    private final AvailabilityCache cache;
 
-    public HotelApi(List<Room> rooms, UnitOfWork unitOfWork) {
+    public HotelApi(List<Room> rooms, UnitOfWork unitOfWork, Stats stats, AvailabilityCache cache) {
         this.rooms = rooms;
         this.unitOfWork = unitOfWork;
+        this.stats = stats;
+        this.cache = cache;
     }
 
     static ResponseEntity<?> problem(int status, String title, String detail) {
@@ -79,9 +85,23 @@ public class HotelApi {
         };
     }
 
+    // Cursor pagination (L04): the free rooms after the last one the client has seen, in text order.
+    static ResponseEntity<?> toPage(List<Room> free, String checkIn, String checkOut, String size, String after) {
+        List<Room> rest = free.stream().filter(room -> room.number().compareTo(after) > 0)
+            .sorted(Comparator.comparing(Room::number)).toList();
+        List<Room> page = rest.stream().limit(Integer.parseInt(size)).toList();
+        String next = rest.size() > page.size() ? page.get(page.size() - 1).number() : null;
+        return ResponseEntity.ok(new Availability(checkIn, checkOut, page.stream().map(room -> new RoomJson(room.number(), room.type())).toList(), next));
+    }
+
     @GetMapping(value = "/openapi.yaml", produces = "application/yaml")
     public String contract() throws IOException {
         return Files.readString(Path.of("docs/openapi.yaml"));
+    }
+
+    @GetMapping("/stats")
+    public ResponseEntity<?> readStats() {
+        return ResponseEntity.ok(stats.counts());
     }
 
     @GetMapping("/rooms/availability")
@@ -97,13 +117,20 @@ public class HotelApi {
             return problem(400, "InvalidRequest", "limit must be a whole number from 1 to 100.");
         }
 
+        stats.searches.incrementAndGet();
+        // Cache-aside (L04): Redis first; only on a miss ask PostgreSQL, then keep a copy.
+        String key = cache.key(checkIn, checkOut);
+        String cached = cache.get(key);
+        if (cached != null) {
+            stats.cacheHits.incrementAndGet();
+            List<String> numbers = List.of(cached.split(","));
+            return toPage(rooms.stream().filter(room -> numbers.contains(room.number())).toList(), checkIn, checkOut, size, after);
+        }
+        stats.cacheMisses.incrementAndGet();
         return unitOfWork.run(service -> {
-            // Cursor pagination (L04): the rooms after the last one the client has seen, in text order.
-            List<Room> rest = service.findFreeRooms(stay).stream().filter(room -> room.number().compareTo(after) > 0)
-                .sorted(Comparator.comparing(Room::number)).toList();
-            List<Room> page = rest.stream().limit(Integer.parseInt(size)).toList();
-            String next = rest.size() > page.size() ? page.get(page.size() - 1).number() : null;
-            return ResponseEntity.ok(new Availability(checkIn, checkOut, page.stream().map(room -> new RoomJson(room.number(), room.type())).toList(), next));
+            List<Room> free = service.findFreeRooms(stay);
+            cache.set(key, free.stream().map(Room::number).sorted().collect(Collectors.joining(",")));
+            return toPage(free, checkIn, checkOut, size, after);
         });
     }
 
@@ -119,14 +146,18 @@ public class HotelApi {
         if (room == null) return problem(400, "UnknownRoom", "There is no room " + body.get("room") + ".");
 
         Guest guest = new Guest((String) body.get("guestName"), (String) body.get("guestEmail"));
-        return unitOfWork.run(service -> toHttp(service.reserve(guest, room, new DateRange(start, end))));
+        ResponseEntity<?> answer = unitOfWork.run(service -> toHttp(service.reserve(guest, room, new DateRange(start, end))));
+        if (answer.getStatusCode().value() == 201) cache.invalidate(); // after the unit of work: the booking is saved in PostgreSQL
+        return answer;
     }
 
     @DeleteMapping("/reservations/{id}")
     public ResponseEntity<?> cancel(@PathVariable String id) {
-        return unitOfWork.run(service -> service.cancel(id)
+        ResponseEntity<?> answer = unitOfWork.run(service -> service.cancel(id)
             ? ResponseEntity.noContent().build()
             : problem(404, "NotFound", "There is no confirmed reservation " + id + "."));
+        if (answer.getStatusCode().value() == 204) cache.invalidate(); // after the unit of work: the cancel is saved in PostgreSQL
+        return answer;
     }
 
     // A body that is not JSON at all.
