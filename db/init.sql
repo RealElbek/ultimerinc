@@ -29,6 +29,15 @@ CREATE TABLE reservations (
     ) WHERE (status = 'Confirmed')
 );
 
+-- P11 Step 2: one row per booking attempt a client has claimed.
+-- key is the PRIMARY KEY, so a second request carrying it collides here rather than booking again.
+CREATE TABLE idempotency_keys (
+    key            text PRIMARY KEY,
+    request_hash   text NOT NULL,
+    reservation_id text,                -- R101, R102 ... filled in once the booking is made
+    created_at     timestamptz NOT NULL DEFAULT now()
+);
+
 -- P09 Step 1: reservation ids come from here, not from counting the rows.
 -- nextval never returns the same number twice, even to two transactions running at the same moment.
 CREATE SEQUENCE reservation_ids START 101;

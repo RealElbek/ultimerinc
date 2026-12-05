@@ -12,6 +12,7 @@ One app, improved practice by practice. Every practice is one commit with a git 
 | P08 | Cache the search | Redis cache-aside (TTL + version invalidation), /stats, measurement tool, HOTEL_CACHE=off switch, 30 tests | [P08](docs/practice-log/P08.md) |
 | P09 | Protect the last seat | Exclusion constraint + sequence fix the race; works across 2 app instances; S2 met (100 pairs, 0 double bookings), 33 tests | [P09](docs/practice-log/P09.md) |
 | P10 | Bounded async work | Emails on a bounded queue + workers; bookings never wait; counts in /stats; 38 tests | [P10](docs/practice-log/P10.md) |
+| P11 | Safe retry | Idempotency-Key claimed in the booking transaction, 422 on reuse, retry with backoff+jitter+deadline; RetryStorm (20 at once -> 1 booking); 42 tests | [P11](docs/practice-log/P11.md) |
 
 ## Run (from P07: Spring Boot + Docker)
 ```bash

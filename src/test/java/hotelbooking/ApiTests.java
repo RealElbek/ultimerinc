@@ -23,10 +23,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import hotelbooking.api.AvailabilityCache;
 import hotelbooking.api.CountingReservationStore;
 import hotelbooking.api.HotelApi;
+import hotelbooking.api.Retry;
 import hotelbooking.api.Stats;
 import hotelbooking.notifications.Confirmation;
 import hotelbooking.notifications.NotificationCounts;
@@ -38,11 +40,13 @@ import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Guest;
 import hotelbooking.reservations.OverlapRejectedException;
 import hotelbooking.reservations.Reservation;
+import hotelbooking.reservations.internal.InMemoryIdempotencyStore;
 import hotelbooking.reservations.internal.InMemoryReservationStore;
 import hotelbooking.rooms.Room;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class ApiTests {
@@ -80,10 +84,16 @@ class ApiTests {
 
     // The web app with the in-memory store and cache; MockMvc sends requests to it without a network.
     static MockMvc newApp() {
+        return newApp(new InMemoryReservationStore());
+    }
+
+    // The store is handed in so a test can count what was actually saved.
+    static MockMvc newApp(InMemoryReservationStore store) {
         Stats stats = new Stats();
-        BookingService service = new BookingService(ROOMS, new CountingReservationStore(new InMemoryReservationStore(), stats), new EmailNotificationSender());
+        BookingService service = new BookingService(ROOMS, new CountingReservationStore(store, stats), new EmailNotificationSender());
+        InMemoryIdempotencyStore keys = new InMemoryIdempotencyStore(); // one store for the whole test, as one table serves a whole run
         // A list in memory has nothing to save at the end of a request.
-        return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS, work -> work.apply(service), stats, new AvailabilityCache(new InMemoryKeyValueStore()))).build();
+        return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS, work -> work.apply(service, keys), stats, new AvailabilityCache(new InMemoryKeyValueStore()))).build();
     }
 
     @Test
@@ -240,5 +250,95 @@ class ApiTests {
         assertEquals(10, counts.completed());
         assertEquals(0, counts.queued());
         assertEquals(10, slow.sent());
+    }
+    // ---------------------------------------------------------------- P11: safe retries
+
+    // A POST carrying an Idempotency-Key header, as a retry would send it.
+    static MockHttpServletRequestBuilder booking(String key, String body) {
+        return post("/reservations").contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", key).content(body);
+    }
+
+    @Test
+    void the_same_key_twice_makes_one_booking_and_returns_the_same_id() throws Exception {
+        InMemoryReservationStore store = new InMemoryReservationStore();
+        MockMvc app = newApp(store);
+
+        String first = app.perform(booking("k-7f3a", MAYA))
+            .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String retry = app.perform(booking("k-7f3a", MAYA))
+            .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+
+        assertEquals(first, retry);
+        assertEquals(1, store.count(), "the retry did not book again");
+    }
+
+    @Test
+    void the_same_key_with_a_different_request_is_refused() throws Exception {
+        InMemoryReservationStore store = new InMemoryReservationStore();
+        MockMvc app = newApp(store);
+        app.perform(booking("k-7f3a", MAYA));
+
+        // The same key, but Maya now asks for R8. This is a client bug, not a retry.
+        app.perform(booking("k-7f3a", MAYA.replace("\"room\":\"R7\"", "\"room\":\"R8\"")))
+            .andExpect(status().isUnprocessableContent())
+            .andExpect(jsonPath("$.title").value("IdempotencyKeyReused"));
+
+        assertEquals(1, store.count(), "and no second booking was made");
+    }
+
+    @Test
+    void two_different_keys_make_two_bookings() throws Exception {
+        InMemoryReservationStore store = new InMemoryReservationStore();
+        MockMvc app = newApp(store);
+
+        app.perform(booking("k-7f3a", MAYA)).andExpect(status().isCreated());
+        app.perform(booking("k-9b21", """
+            {"guestName":"Omar","guestEmail":"omar@example.com","room":"R8","checkIn":"2026-11-12","checkOut":"2026-11-14"}"""))
+            .andExpect(status().isCreated());
+
+        assertEquals(2, store.count(), "two intentions, two bookings");
+    }
+
+    @Test
+    void the_retry_helper_stops_at_its_deadline() {
+        AtomicInteger attempts = new AtomicInteger();
+        AtomicInteger slept = new AtomicInteger();
+        AtomicInteger clock = new AtomicInteger();
+
+        // Always fails, so only the deadline can end this. The waits are fixed at the ceiling and
+        // the sleeping is counted rather than done, so the test is fast and its result is exact.
+        // The clock is fake too: sleeping moves it on, and the attempts here take no time.
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> Retry.<String>withBackoff(
+            () -> {
+                attempts.incrementAndGet();
+                throw new IllegalStateException("the server never answered");
+            },
+            1000, ceiling -> ceiling, ms -> {
+                slept.addAndGet(ms);
+                clock.addAndGet(ms);
+            }, clock::get));
+
+        assertEquals("the server never answered", failure.getMessage());
+        assertEquals(4, attempts.get());  // waits of 100, 200, 400 fit in 1000 ms; the 800 after the fourth does not
+        assertEquals(700, slept.get());   // 100 + 200 + 400, and then it stopped
+
+        // Now each attempt takes 300 ms to fail. This is the case the old deadline got wrong: it
+        // counted only the sleeping, so it made 4 attempts and ran to 1900 ms.
+        attempts.set(0);
+        slept.set(0);
+        clock.set(0);
+        assertThrows(IllegalStateException.class, () -> Retry.<String>withBackoff(
+            () -> {
+                attempts.incrementAndGet();
+                clock.addAndGet(300);
+                throw new IllegalStateException("the server never answered");
+            },
+            1000, ceiling -> ceiling, ms -> {
+                slept.addAndGet(ms);
+                clock.addAndGet(ms);
+            }, clock::get));
+
+        assertEquals(3, attempts.get());  // ends at 300, 700, 1200; at 1200 the 400 ms wait would pass 1000 ms
+        assertEquals(300, slept.get());   // 100 + 200, and then it stopped
     }
 }

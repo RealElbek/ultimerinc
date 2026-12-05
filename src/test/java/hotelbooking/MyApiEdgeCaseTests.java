@@ -24,15 +24,13 @@ class MyApiEdgeCaseTests {
     static final String MAYA_R9 = """
         {"guestName":"Maya","guestEmail":"maya@example.com","room":"R9","checkIn":"2026-11-12","checkOut":"2026-11-14"}""";
 
-    // Same set-up as the course's ApiTests: the API with an in-memory store, no network.
+    // Built by the course's own ApiTests.newApp(), so these tests follow every change the course makes
+    // to the API's wiring (stats and cache in P08, idempotency in P11, replica in P12, payments ...).
     static MockMvc newApp() {
-        BookingService service = new BookingService(ROOMS, new InMemoryReservationStore(), new EmailNotificationSender());
-        // From P08 the API also takes the stats and the cache; NoCache keeps these tests about the API only.
-        return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS, work -> work.apply(service),
-            new hotelbooking.api.Stats(), new hotelbooking.api.AvailabilityCache(new hotelbooking.api.NoCache()))).build();
+        return ApiTests.newApp();
     }
 
-    // P08: with the cache switched off, a booking still makes the room disappear from the search.
+    // P08: a booking makes the room disappear from the next search (no stale answer).
     @Test
     void searchIsCorrectWithTheCacheSwitchedOff() throws Exception {
         MockMvc app = newApp();

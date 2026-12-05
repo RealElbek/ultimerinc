@@ -5,16 +5,22 @@ import hotelbooking.reservations.BookingResult;
 import hotelbooking.reservations.BookingService;
 import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Guest;
+import hotelbooking.reservations.IdempotencyStore;
+import hotelbooking.reservations.KeyClaim;
 import hotelbooking.rooms.Room;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -26,6 +32,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -35,10 +42,12 @@ import org.springframework.web.bind.annotation.RestController;
 // through the unit of work.
 @RestController
 public class HotelApi {
-    // Runs one request's work with a BookingService, then saves whatever changed.
+    // Runs one request's work with a BookingService and the store of idempotency keys, then saves
+    // whatever changed. P11 gives the two the same transaction, so a key and the booking it
+    // produced are written together or not at all.
     @FunctionalInterface
     public interface UnitOfWork {
-        ResponseEntity<?> run(Function<BookingService, ResponseEntity<?>> work);
+        ResponseEntity<?> run(BiFunction<BookingService, IdempotencyStore, ResponseEntity<?>> work);
     }
 
     static final List<String> FIELDS = List.of("guestName", "guestEmail", "room", "checkIn", "checkOut");
@@ -72,6 +81,20 @@ public class HotelApi {
 
     static ResponseEntity<?> problem(int status, String title, String detail) {
         return ResponseEntity.status(status).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(new Problem(title, status, detail));
+    }
+
+    // P11: the fingerprint of what this request asked for. The fields are joined with | in this
+    // exact order, and nothing that changes between attempts goes in - so two attempts at one
+    // booking hash the same, and a different booking does not.
+    public static String requestHash(String guestName, String guestEmail, String room, String checkIn, String checkOut) {
+        try {
+            byte[] digest = MessageDigest.getInstance("MD5")
+                .digest(String.join("|", guestName, guestEmail, room, checkIn, checkOut).getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException impossible) {
+            // Every Java runtime is required to provide MD5, so this cannot happen.
+            throw new IllegalStateException(impossible);
+        }
     }
 
     // A date written exactly like 2026-11-12, otherwise null.
@@ -135,7 +158,7 @@ public class HotelApi {
             return toPage(rooms.stream().filter(room -> numbers.contains(room.number())).toList(), checkIn, checkOut, size, after);
         }
         stats.cacheMisses.incrementAndGet();
-        return unitOfWork.run(service -> {
+        return unitOfWork.run((service, keys) -> {
             List<Room> free = service.findFreeRooms(stay);
             cache.set(key, free.stream().map(Room::number).sorted().collect(Collectors.joining(",")));
             return toPage(free, checkIn, checkOut, size, after);
@@ -143,7 +166,8 @@ public class HotelApi {
     }
 
     @PostMapping("/reservations")
-    public ResponseEntity<?> reserve(@RequestBody(required = false) Map<String, Object> body) {
+    public ResponseEntity<?> reserve(@RequestBody(required = false) Map<String, Object> body,
+                                     @RequestHeader(value = "Idempotency-Key", required = false) String key) {
         if (body == null || !FIELDS.stream().allMatch(field -> body.get(field) instanceof String text && !text.isEmpty())) {
             return problem(400, "InvalidRequest", BODY_DETAIL);
         }
@@ -154,14 +178,40 @@ public class HotelApi {
         if (room == null) return problem(400, "UnknownRoom", "There is no room " + body.get("room") + ".");
 
         Guest guest = new Guest((String) body.get("guestName"), (String) body.get("guestEmail"));
-        ResponseEntity<?> answer = unitOfWork.run(service -> toHttp(service.reserve(guest, room, new DateRange(start, end))));
+        // P11: no Idempotency-Key header means exactly the P10 behaviour. Only a request that
+        // carries one takes the new path.
+        String hash = requestHash((String) body.get("guestName"), (String) body.get("guestEmail"),
+            (String) body.get("room"), (String) body.get("checkIn"), (String) body.get("checkOut"));
+
+        ResponseEntity<?> answer = unitOfWork.run((service, keys) -> {
+            if (key == null) return toHttp(service.reserve(guest, room, new DateRange(start, end)));
+
+            // 1. Claim the key. The database decides who was first.
+            KeyClaim claim = keys.claim(key, hash);
+            if (!claim.claimed()) {
+                // 2. Seen before. Is it the same request, or the same key on a different one?
+                if (!claim.storedHash().equals(hash)) {
+                    return problem(422, "IdempotencyKeyReused", "This key was used for a different request.");
+                }
+                return ResponseEntity.status(201).body(new Booked(claim.storedReservationId(), "Confirmed", false));
+            }
+
+            // 3. A new key: do the booking exactly as P10 does.
+            BookingResult booking = service.reserve(guest, room, new DateRange(start, end));
+            if (booking.outcome().equals("Accepted") && booking.reservationId() != null) {
+                keys.complete(key, booking.reservationId()); // 4. the key now answers for this reservation
+            } else {
+                keys.release(key);                           // refused: let a later attempt try again
+            }
+            return toHttp(booking);
+        });
         if (answer.getStatusCode().value() == 201) cache.invalidate(); // after the unit of work: the booking is saved in PostgreSQL
         return answer;
     }
 
     @DeleteMapping("/reservations/{id}")
     public ResponseEntity<?> cancel(@PathVariable String id) {
-        ResponseEntity<?> answer = unitOfWork.run(service -> service.cancel(id)
+        ResponseEntity<?> answer = unitOfWork.run((service, keys) -> service.cancel(id)
             ? ResponseEntity.noContent().build()
             : problem(404, "NotFound", "There is no confirmed reservation " + id + "."));
         if (answer.getStatusCode().value() == 204) cache.invalidate(); // after the unit of work: the cancel is saved in PostgreSQL

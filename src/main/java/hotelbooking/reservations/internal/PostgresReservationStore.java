@@ -12,10 +12,14 @@ import jakarta.persistence.PersistenceException;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.hibernate.Session;
 
 // One row of the reservations table in db/init.sql (Spring Boot maps guestName to guest_name).
 @Entity
@@ -32,6 +36,11 @@ class ReservationRow {
 
 // Keeps reservations in PostgreSQL. Main creates one per request (a unit of work): it remembers
 // the reservations it hands out, and saveChanges writes their changes.
+//
+// P11: the request's transaction is now shared with PostgresIdempotencyStore, and after a refused
+// booking that store still has to release the key - so a refused INSERT may no longer abort the
+// transaction. save now runs its INSERT inside a savepoint, in plain JDBC (see insert), and runs
+// it once more when PostgreSQL cancels it to break a deadlock.
 public class PostgresReservationStore implements ReservationStore {
     private final EntityManager db;
     private final List<Room> rooms;
@@ -57,14 +66,8 @@ public class PostgresReservationStore implements ReservationStore {
     private static final String NO_OVERLAP_CONSTRAINT = "reservations_no_overlap";
     private static final String EXCLUSION_VIOLATION = "23P01";
 
-    // Set when the constraint refused a save. Main.java reads it and rolls the request back.
-    private boolean refused;
-
-    // True when this request's transaction has been aborted by the booking rule, and so must be
-    // rolled back instead of committed.
-    public boolean wasRefused() {
-        return refused;
-    }
+    // P11: PostgreSQL's SQLSTATE for "deadlock detected": it cancelled this statement to break a cycle.
+    private static final String DEADLOCK_DETECTED = "40P01";
 
     // nextval never hands the same number to two callers, and it does not wait for, or roll back
     // with, the transaction that asked for it. That is exactly what an id needs, and it is what
@@ -85,33 +88,79 @@ public class PostgresReservationStore implements ReservationStore {
         row.checkIn = reservation.stay().checkIn();
         row.checkOut = reservation.stay().checkOut();
         row.status = statusName(reservation.status());
-        try {
-            db.persist(row);
-            db.flush(); // INSERT now: the constraint answers here, not at the end of the request
-        } catch (PersistenceException failure) {
-            if (!isOverlapRefusal(failure)) {
-                throw failure; // a duplicate id, or anything else: a real fault, not a double booking
-            }
-            // Two things have to happen here, and both are specific to running inside one
-            // transaction. First, take the refused row back out of the persistence context, so
-            // Hibernate does not try to write it again when it next flushes. Second, remember that
-            // the booking was refused: PostgreSQL has marked this transaction as aborted and will
-            // refuse every further statement in it with SQLSTATE 25P02, so the unit of work must
-            // roll back rather than commit. A refused booking saves nothing, so that is exactly
-            // the right ending.
-            db.detach(row);
-            refused = true;
+        SQLException refusal = insert(row);
+        if (refusal != null && isDeadlock(refusal)) {
+            // P11: two bookings of the same room for the same nights, INSERTing at the same moment,
+            // can deadlock inside the exclusion constraint: each waits to see whether the other's
+            // row commits, and PostgreSQL cancels one of them. The transaction is back at the
+            // savepoint, before this INSERT, so running it once more is safe: this time it waits
+            // for the other booking to finish, then is refused (409) or goes through (201).
+            refusal = insert(row);
+        }
+        if (refusal == null) {
+            return;
+        }
+        if (isOverlapRefusal(refusal)) {
             throw new OverlapRejectedException(
                     reservation.room().number() + " already has a confirmed reservation for these nights.");
         }
+        throw new PersistenceException("The reservation INSERT deadlocked twice.", refusal);
     }
 
-    // Hibernate wraps the driver's error, so the cause chain is what has to be read.
-    private static boolean isOverlapRefusal(PersistenceException failure) {
+    // Runs the INSERT now, so the constraint answers here, not at the end of the request. Returns
+    // null when the row was written, or the refusal the savepoint has already undone: the
+    // exclusion constraint's (23P01) or a deadlock's (40P01). Anything else is thrown.
+    //
+    // P11: plain JDBC on the transaction's connection, not db.persist, and the refusal is returned
+    // rather than thrown, for the reason PostgresIdempotencyStore gives: a statement failure that
+    // Hibernate sees marks the whole transaction rollback-only, so an INSERT that went through on
+    // its second attempt - a 201 - could never commit. Tried against PostgreSQL 18: either way
+    // that 201 became a 500. The row keeps its id from the first attempt: nextval is never rolled back.
+    private SQLException insert(ReservationRow row) {
+        return db.unwrap(Session.class).doReturningWork(connection -> {
+            // A savepoint, so a refused INSERT rolls back only this statement. Without it
+            // PostgreSQL would abort the request's whole transaction and refuse every further
+            // statement in it with SQLSTATE 25P02 - including the release of the idempotency key.
+            Savepoint savepoint = connection.setSavepoint("save_reservation");
+            try (PreparedStatement insert = connection.prepareStatement("""
+                    INSERT INTO reservations (id, guest_name, guest_email, room, check_in, check_out, status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)""")) {
+                insert.setString(1, row.id);
+                insert.setString(2, row.guestName);
+                insert.setString(3, row.guestEmail);
+                insert.setString(4, row.room);
+                insert.setObject(5, row.checkIn);
+                insert.setObject(6, row.checkOut);
+                insert.setString(7, row.status);
+                insert.executeUpdate();
+            } catch (SQLException failure) {
+                if (!isOverlapRefusal(failure) && !isDeadlock(failure)) {
+                    throw failure; // a duplicate id, or anything else: a real fault, not a double booking
+                }
+                connection.rollback(savepoint); // undo the refused INSERT, and only it
+                return failure;
+            }
+            connection.releaseSavepoint(savepoint);
+            return null;
+        });
+    }
+
+    // Reads the whole cause chain, so the driver's error is found whether or not something wrapped it.
+    private static boolean isOverlapRefusal(Throwable failure) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
             if (cause instanceof java.sql.SQLException sql
                     && EXCLUSION_VIOLATION.equals(sql.getSQLState())
                     && String.valueOf(sql.getMessage()).contains(NO_OVERLAP_CONSTRAINT)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // PostgreSQL cancelled the INSERT to break a deadlock.
+    private static boolean isDeadlock(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof java.sql.SQLException sql && DEADLOCK_DETECTED.equals(sql.getSQLState())) {
                 return true;
             }
         }

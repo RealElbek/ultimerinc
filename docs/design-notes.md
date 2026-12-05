@@ -96,3 +96,8 @@ It works for one process only. Proven: two instances (5080, 5081) — the databa
 - Full queue → the email is refused and counted (`notificationsRejected`), the booking still succeeds.
 - Measured: 30 bookings, slowest 291 ms, 11 emails accepted / 19 refused with 1 worker; 14 / 16 with 4 workers.
 - Open risk: queued emails die with the process (fixed by the outbox in P12c).
+
+# P11 design notes
+- The key is the primary key of `idempotency_keys`, claimed in the same transaction as the booking, so a retry (even 20 at once) can never make a second reservation.
+- Same key + different body → 422; refused booking → key released.
+- Retry helper: backoff 100 ms doubling to 3.2 s, full jitter, hard deadline.
