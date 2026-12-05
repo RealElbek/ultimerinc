@@ -101,3 +101,8 @@ It works for one process only. Proven: two instances (5080, 5081) — the databa
 - The key is the primary key of `idempotency_keys`, claimed in the same transaction as the booking, so a retry (even 20 at once) can never make a second reservation.
 - Same key + different body → 422; refused booking → key released.
 - Retry helper: backoff 100 ms doubling to 3.2 s, full jitter, hard deadline.
+
+# P12 design notes
+- Writes → primary; reads that may be a moment old → replica. After a write, the `hotel-wrote-at` cookie routes that guest's reads to the primary for 5 s.
+- Proven with replay paused: guest with cookie → 200 (primary), others → 404 (replica).
+- Measured lag: median 4.1 ms, max 8.1 ms → the 5 s window is generous.

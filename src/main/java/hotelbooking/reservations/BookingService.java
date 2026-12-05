@@ -70,6 +70,11 @@ public class BookingService {
         return reservation == null ? "NotFound" : reservation.describe();
     }
 
+    // P12: one reservation, as whichever database this service was given has it.
+    public Reservation findReservation(String reservationId) {
+        return store.find(reservationId);
+    }
+
     private void pause() {
         if (slowStepMs <= 0) return; // my improvement: no sleep call at all in normal runs
         try {

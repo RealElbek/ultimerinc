@@ -1,0 +1,105 @@
+# P12 proof - run on Sat Dec  5 16:42:02 +05 2026 - openjdk version "25" 2025-09-16
+
+## docker compose down -v && up (db/init.sql changed, so the database is created again)
+ Volume hotel-booking_hotel-data Removed 
+ Network hotel-booking_default Removed 
+ Container hotel-booking-cache-1 Healthy 
+ Container hotel-booking-db-1 Healthy 
+ Container hotel-booking-replica-1 Healthy 
+
+## mvn test
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.164 s -- in hotelbooking.MyConcurrencyTests
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.038 s -- in hotelbooking.ImportBorderTests
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.119 s -- in hotelbooking.MyQueueTests
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.036 s -- in hotelbooking.BookingServiceTests
+[INFO] Tests run: 19, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.931 s -- in hotelbooking.ApiTests
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.069 s -- in hotelbooking.MyApiEdgeCaseTests
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.406 s -- in hotelbooking.ArchitectureTests
+[INFO] Tests run: 46, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::staticFieldBase has been called by com.google.inject.internal.aop.HiddenClassDefiner (file:/Users/macbook/Desktop/advanced/_tools/apache-maven-3.9.11/lib/guice-5.1.0-classes.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.inject.internal.aop.HiddenClassDefiner
+WARNING: sun.misc.Unsafe::staticFieldBase will be removed in a future release
+
+## java -jar target/hotel-booking-1.0.jar --demo
+Free rooms 12-14 Nov: R7, R8
+Maya books R7 12-14 Nov: Accepted R101
+Omar books R7 13-15 Nov: Unavailable
+Nora books R7 14-16 Nov: Accepted R102
+Omar books R8 15-15 Nov: InvalidDates
+Free rooms 12-14 Nov: R8
+Maya cancels R101: True
+Free rooms 12-14 Nov: R7, R8
+Confirmation emails sent: 2
+View R101: Maya, R7, 12-14 Nov, Cancelled
+
+## java -jar target/hotel-booking-1.0.jar --race
+Maya and Omar both book R7 for 12-14 Nov at the same moment...
+Maya: Accepted R101
+Omar: Unavailable
+Confirmed reservations for R7 on 12-14 Nov: 1
+Only one guest has R7.
+
+## is the replica streaming?
+   state   | sync_state 
+-----------+------------
+ streaming | async
+(1 row)
+
+ pg_is_in_recovery 
+-------------------
+ t
+(1 row)
+
+ERROR:  cannot execute INSERT in a read-only transaction
+
+## start the API ()
+API up after 10s (pid 46641)
+
+POST /reservations  (body: docs/requests/maya-r7.json)
+201
+{"id":"R101","status":"Confirmed","notificationFailed":false}
+
+## pause the replica, then book and read with and without the hotel-wrote-at cookie
+ pg_wal_replay_pause 
+---------------------
+ 
+(1 row)
+
+POST /reservations (maya-r8)
+HTTP/1.1 201 
+Set-Cookie: hotel-wrote-at=1796470957976; Path=/; Max-Age=5; Expires=Sat, 05 Dec 2026 11:42:42 GMT; HttpOnly; SameSite=Lax
+{"id":"R102","status":"Confirmed","notificationFailed":false}
+
+Maya refreshes (cookie sent back)
+HTTP/1.1 200 
+Hotel-Read-From: primary
+{"id":"R102","room":"R8","checkIn":"2026-11-12","checkOut":"2026-11-14","status":"Confirmed"}
+
+someone else, no cookie
+HTTP/1.1 404 
+Hotel-Read-From: replica
+{"title":"NotFound","status":404,"detail":"There is no reservation R102."}
+
+Maya again, 6 s later (cookie expired)
+HTTP/1.1 404 
+Hotel-Read-From: replica
+{"title":"NotFound","status":404,"detail":"There is no reservation R102."}
+
+ pg_wal_replay_resume 
+----------------------
+ 
+(1 row)
+
+after resume, no cookie
+HTTP/1.1 200 
+Hotel-Read-From: replica
+{"id":"R102","room":"R8","checkIn":"2026-11-12","checkOut":"2026-11-14","status":"Confirmed"}
+
+
+## my ReplicaLag: how long until the replica has a new booking
+Replica lag over 20 bookings (write on primary -> first 200 from the replica):
+  median 4.1 ms, 95th percentile 6.6 ms, max 8.1 ms
+  the read-your-writes window is 5000 ms: 614x the worst lag measured here
+API stopped

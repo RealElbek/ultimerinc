@@ -18,7 +18,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +33,9 @@ import java.util.stream.Stream;
 import hotelbooking.api.AvailabilityCache;
 import hotelbooking.api.CountingReservationStore;
 import hotelbooking.api.HotelApi;
+import hotelbooking.api.ReadYourWrites;
+import hotelbooking.api.ReadYourWrites.ReadAnswer;
+import hotelbooking.api.ReadYourWrites.ReadFrom;
 import hotelbooking.api.Retry;
 import hotelbooking.api.Stats;
 import hotelbooking.notifications.Confirmation;
@@ -43,9 +51,11 @@ import hotelbooking.reservations.Reservation;
 import hotelbooking.reservations.internal.InMemoryIdempotencyStore;
 import hotelbooking.reservations.internal.InMemoryReservationStore;
 import hotelbooking.rooms.Room;
+import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -89,11 +99,24 @@ class ApiTests {
 
     // The store is handed in so a test can count what was actually saved.
     static MockMvc newApp(InMemoryReservationStore store) {
+        return newApp(store, false, Clock.systemUTC());
+    }
+
+    // P12: replicaIsBehind gives the app a replica that never receives a write - a replica whose
+    // replay is paused, as Step 3 pauses the real one. Otherwise the replica is the primary's own
+    // store: a replica that is never behind, which is what every test before P12 assumes.
+    static MockMvc newApp(InMemoryReservationStore store, boolean replicaIsBehind, Clock clock) {
         Stats stats = new Stats();
         BookingService service = new BookingService(ROOMS, new CountingReservationStore(store, stats), new EmailNotificationSender());
+        BookingService replica = replicaIsBehind
+            ? new BookingService(ROOMS, new CountingReservationStore(new InMemoryReservationStore(), stats), new EmailNotificationSender())
+            : service;
         InMemoryIdempotencyStore keys = new InMemoryIdempotencyStore(); // one store for the whole test, as one table serves a whole run
-        // A list in memory has nothing to save at the end of a request.
-        return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS, work -> work.apply(service, keys), stats, new AvailabilityCache(new InMemoryKeyValueStore()))).build();
+        return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS,
+            work -> work.apply(service, keys), // a list in memory has nothing to save at the end of a request
+            (wanted, work) -> new ReadAnswer(work.apply(wanted == ReadFrom.PRIMARY ? service : replica), wanted),
+            new ReadYourWrites(clock, Duration.ofSeconds(5)),
+            stats, new AvailabilityCache(new InMemoryKeyValueStore()))).build();
     }
 
     @Test
@@ -340,5 +363,89 @@ class ApiTests {
 
         assertEquals(3, attempts.get());  // ends at 300, 700, 1200; at 1200 the 400 ms wait would pass 1000 ms
         assertEquals(300, slept.get());   // 100 + 200, and then it stopped
+    }
+
+    // ---------------------------------------------------------------- P12: a replica for reads
+
+    // A clock the test moves by hand, for the read-your-writes window.
+    static class TestClock extends Clock {
+        Instant now = Instant.parse("2026-11-12T09:00:00Z");
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+    }
+
+    // A GET that sends back the cookies an earlier answer set, the way a browser would. MockMvc
+    // reads them from the answer's Set-Cookie header, and sends them as the Cookie header.
+    static MockHttpServletRequestBuilder read(String path, MvcResult after) {
+        Cookie[] cookies = after.getResponse().getCookies();
+        return cookies.length == 0 ? get(path) : get(path).cookie(cookies);
+    }
+
+    static String answeredBy(MvcResult response) {
+        return response.getResponse().getHeader(HotelApi.READ_FROM_HEADER);
+    }
+
+    @Test
+    void a_booking_can_be_read_back() throws Exception {
+        MockMvc app = newApp();
+        app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA));
+
+        app.perform(get("/reservations/R101"))
+            .andExpect(status().isOk())
+            .andExpect(content().string("""
+                {"id":"R101","room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14","status":"Confirmed"}"""));
+
+        app.perform(get("/reservations/R999"))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.title").value("NotFound"));
+    }
+
+    @Test
+    void a_guest_sees_her_own_booking_while_the_replica_is_behind() throws Exception {
+        MockMvc app = newApp(new InMemoryReservationStore(), true, Clock.systemUTC());
+        MvcResult booked = app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA)).andReturn();
+
+        MvcResult page = app.perform(read("/reservations/R101", booked)).andReturn();
+
+        assertEquals(200, page.getResponse().getStatus()); // in Step 3 this is 404: the replica does not have it yet
+        assertEquals("primary", answeredBy(page));
+    }
+
+    @Test
+    void someone_who_has_not_written_reads_the_replica() throws Exception {
+        MockMvc app = newApp(new InMemoryReservationStore(), true, Clock.systemUTC());
+        app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA));
+
+        // No cookie: Omar, or Maya on her laptop. The replica answers, and it is truthfully behind.
+        MvcResult page = app.perform(get("/reservations/R101")).andReturn();
+
+        assertEquals(404, page.getResponse().getStatus());
+        assertEquals("replica", answeredBy(page));
+    }
+
+    @Test
+    void her_reads_go_back_to_the_replica_when_the_window_ends() throws Exception {
+        TestClock clock = new TestClock();
+        MockMvc app = newApp(new InMemoryReservationStore(), true, clock);
+        MvcResult booked = app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA)).andReturn();
+
+        clock.now = clock.now.plusMillis(4900);
+        assertEquals("primary", answeredBy(app.perform(read("/reservations/R101", booked)).andReturn()));
+
+        clock.now = clock.now.plusMillis(200); // 5.1 s after the booking: the window has ended
+        assertEquals("replica", answeredBy(app.perform(read("/reservations/R101", booked)).andReturn()));
     }
 }
