@@ -2,9 +2,9 @@ package hotelbooking.payments;
 
 import java.math.BigDecimal;
 
-// Payments' public contract (P05 border "Reservations -> Payments: take a deposit").
-// Booking does not call it yet: the booking saga uses it later in the course.
-// BigDecimal, not double: money must never have rounding errors.
+// Payments' public contract. P12b: a booking takes its deposit through it.
 public interface PaymentService {
-    PaymentStatus takeDeposit(String reservationId, BigDecimal amount);
+    // Takes the deposit for one reservation from the guest's account. Declined when the guest has no
+    // account or not enough money in it; nothing is taken then.
+    PaymentStatus takeDeposit(String reservationId, String guestEmail, BigDecimal amount);
 }

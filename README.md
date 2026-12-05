@@ -14,6 +14,7 @@ One app, improved practice by practice. Every practice is one commit with a git 
 | P10 | Bounded async work | Emails on a bounded queue + workers; bookings never wait; counts in /stats; 38 tests | [P10](docs/practice-log/P10.md) |
 | P11 | Safe retry | Idempotency-Key claimed in the booking transaction, 422 on reuse, retry with backoff+jitter+deadline; RetryStorm (20 at once -> 1 booking); 42 tests | [P11](docs/practice-log/P11.md) |
 | P12 | Read replica | Streaming replica for reads, read-your-writes cookie, Hotel-Read-From header, GET /reservations/{id}; measured lag (median 4.1 ms); 46 tests | [P12](docs/practice-log/P12.md) |
+| P12b | Two-phase commit | Deposit in a second database, PREPARE/decision/COMMIT PREPARED, crash between phases; RecoverPrepared tool; 2PC costs +3.0 ms; 50 tests | [P12b](docs/practice-log/P12b.md) |
 
 ## Run (from P07: Spring Boot + Docker)
 ```bash

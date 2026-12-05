@@ -13,6 +13,7 @@ import java.util.List;
 import hotelbooking.notifications.Confirmation;
 import hotelbooking.notifications.NotificationSender;
 import hotelbooking.notifications.internal.SmsNotificationSender;
+import hotelbooking.payments.internal.InMemoryPaymentService;
 import hotelbooking.reservations.BookingResult;
 import hotelbooking.reservations.BookingService;
 import hotelbooking.reservations.DateRange;
@@ -55,7 +56,8 @@ class BookingServiceTests {
     static Fixture newService(boolean failingSender) {
         InMemoryReservationStore store = new InMemoryReservationStore();
         FakeNotificationSender sender = new FakeNotificationSender(failingSender);
-        return new Fixture(new BookingService(List.of(R7, R8), store, sender), store, sender);
+        return new Fixture(new BookingService(List.of(R7, R8), store,
+            new InMemoryPaymentService(InMemoryPaymentService.STARTING_BALANCES), sender), store, sender);
     }
 
     // ---- Step 2: six tests that lock P03's behaviour before refactoring ----
@@ -119,7 +121,8 @@ class BookingServiceTests {
     @Test
     void sms_confirmations_need_no_change_to_BookingService() {
         SmsNotificationSender sms = new SmsNotificationSender();
-        BookingService service = new BookingService(List.of(R7, R8), new InMemoryReservationStore(), sms);
+        BookingService service = new BookingService(List.of(R7, R8), new InMemoryReservationStore(),
+            new InMemoryPaymentService(InMemoryPaymentService.STARTING_BALANCES), sms);
         service.reserve(MAYA, R7, nov(12, 14));
         assertEquals(1, sms.sent());
     }

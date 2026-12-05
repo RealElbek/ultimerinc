@@ -1,0 +1,131 @@
+# P12b proof - run on Sat Dec  5 16:42:47 +05 2026 - openjdk version "25" 2025-09-16
+
+## docker compose down -v && up (db/init.sql changed, so the database is created again)
+ Volume hotel-booking_hotel-data Removed 
+ Network hotel-booking_default Removed 
+ Container hotel-booking-cache-1 Healthy 
+ Container hotel-booking-payments-1 Healthy 
+ Container hotel-booking-replica-1 Healthy 
+
+## mvn test
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.194 s -- in hotelbooking.MyConcurrencyTests
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.035 s -- in hotelbooking.ImportBorderTests
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.118 s -- in hotelbooking.MyQueueTests
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.062 s -- in hotelbooking.BookingServiceTests
+[INFO] Tests run: 21, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.729 s -- in hotelbooking.ApiTests
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.005 s -- in hotelbooking.TwoPhaseCommitTests
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.063 s -- in hotelbooking.MyApiEdgeCaseTests
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.224 s -- in hotelbooking.ArchitectureTests
+[INFO] Tests run: 50, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::staticFieldBase has been called by com.google.inject.internal.aop.HiddenClassDefiner (file:/Users/macbook/Desktop/advanced/_tools/apache-maven-3.9.11/lib/guice-5.1.0-classes.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.inject.internal.aop.HiddenClassDefiner
+WARNING: sun.misc.Unsafe::staticFieldBase will be removed in a future release
+
+## java -jar target/hotel-booking-1.0.jar --demo
+Free rooms 12-14 Nov: R7, R8
+Maya books R7 12-14 Nov: Accepted R101
+Omar books R7 13-15 Nov: Unavailable
+Nora books R7 14-16 Nov: Accepted R102
+Omar books R8 15-15 Nov: InvalidDates
+Free rooms 12-14 Nov: R8
+Maya cancels R101: True
+Free rooms 12-14 Nov: R7, R8
+Confirmation emails sent: 2
+View R101: Maya, R7, 12-14 Nov, Cancelled
+
+## java -jar target/hotel-booking-1.0.jar --race
+Maya and Omar both book R7 for 12-14 Nov at the same moment...
+Maya: Accepted R101
+Omar: Unavailable
+Confirmed reservations for R7 on 12-14 Nov: 1
+Only one guest has R7.
+
+## every server allows prepared transactions
+ max_prepared_transactions 
+---------------------------
+ 10
+(1 row)
+
+ max_prepared_transactions 
+---------------------------
+ 10
+(1 row)
+
+
+## java -jar target/hotel-booking-1.0.jar --commit-cost
+Booking and deposit, 200 times each way, after 20 to warm up:
+  one after the other   median 3.7 ms   95th percentile 6.5 ms
+  two-phase commit      median 6.7 ms   95th percentile 11.8 ms
+Two-phase commit adds 3.0 ms to the median booking.
+
+## a booking with a deposit (120 EUR a night), normal run
+
+## start the API ()
+API up after 9s (pid 46815)
+
+POST /reservations  (body: docs/requests/maya-r7.json)
+201
+{"id":"R101","status":"Confirmed","notificationFailed":false}
+API stopped
+
+## crash the coordinator between the phases (HOTEL_CRASH_BETWEEN_PHASES=1)
+
+## start the API (HOTEL_CRASH_BETWEEN_PHASES=1)
+API up after 8s (pid 46837)
+
+POST /reservations  (body: docs/requests/nora-r8.json)
+000
+
+app process ended
+HOTEL_CRASH_BETWEEN_PHASES: booking-R102 and payment-R102 are prepared and the decision is written; stopping before either database is told.
+ reservation_id | decision 
+----------------+----------
+ R101           | commit
+ R102           | commit
+(2 rows)
+
+     gid      
+--------------
+ booking-R102
+(1 row)
+
+     gid      
+--------------
+ payment-R102
+(1 row)
+
+
+## my RecoverPrepared: the plan, then --apply
+booking-R102   on hotel    decision=commit -> COMMIT PREPARED 'booking-R102'
+payment-R102   on payments decision=commit -> COMMIT PREPARED 'payment-R102'
+Plan only. Run again with --apply to carry it out.
+booking-R102   on hotel    decision=commit -> COMMIT PREPARED 'booking-R102'
+payment-R102   on payments decision=commit -> COMMIT PREPARED 'payment-R102'
+Done: 2 prepared transaction(s) finished.
+
+## nothing is left prepared, and the booking and the deposit both exist
+ prepared_left 
+---------------
+             0
+(1 row)
+
+ prepared_left 
+---------------
+             0
+(1 row)
+
+  id  | guest_name | room |  status   
+------+------------+------+-----------
+ R101 | Maya       | R7   | Confirmed
+ R102 | Nora       | R8   | Confirmed
+(2 rows)
+
+ reservation_id |   guest_email    | amount 
+----------------+------------------+--------
+ R101           | maya@example.com | 240.00
+ R102           | nora@example.com | 240.00
+(2 rows)
+
+Nothing is left prepared on hotel or payments. Nothing to recover.

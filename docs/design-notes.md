@@ -106,3 +106,8 @@ It works for one process only. Proven: two instances (5080, 5081) — the databa
 - Writes → primary; reads that may be a moment old → replica. After a write, the `hotel-wrote-at` cookie routes that guest's reads to the primary for 5 s.
 - Proven with replay paused: guest with cookie → 200 (primary), others → 404 (replica).
 - Measured lag: median 4.1 ms, max 8.1 ms → the 5 s window is generous.
+
+# P12b design notes
+- Booking (hotel DB) + deposit (payments DB) must both happen or neither: 2PC with a `decisions` log.
+- Crash between the phases leaves both prepared and locked; the decision log says what to do. My RecoverPrepared tool applies it (presumed abort when no decision).
+- Cost measured: +3.0 ms median per booking. Weakness: the coordinator blocks both databases while it is down.

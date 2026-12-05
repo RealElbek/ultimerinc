@@ -14,6 +14,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import hotelbooking.notifications.internal.EmailNotificationSender;
+import hotelbooking.payments.internal.InMemoryPaymentService;
+import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.Map;
 import hotelbooking.reservations.BookingService;
 import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Guest;
@@ -27,7 +31,10 @@ class MyConcurrencyTests {
     @Test
     void twentyGuestsAtTheSameMomentGetExactlyOneRoom() throws Exception {
         InMemoryReservationStore store = new InMemoryReservationStore();
-        BookingService service = new BookingService(List.of(R7), store, new EmailNotificationSender(), 100);
+        // P12b: a booking takes a deposit first, so every guest needs money on the account.
+        Map<String, BigDecimal> balances = new HashMap<>();
+        for (int i = 0; i < 20; i++) balances.put("guest" + i + "@example.com", BigDecimal.valueOf(1000));
+        BookingService service = new BookingService(List.of(R7), store, new InMemoryPaymentService(balances), new EmailNotificationSender(), 100);
         DateRange stay = new DateRange(LocalDate.of(2026, 11, 12), LocalDate.of(2026, 11, 14));
         ExecutorService pool = Executors.newFixedThreadPool(20);
         CountDownLatch go = new CountDownLatch(1); // all 20 start together
