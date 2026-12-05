@@ -1,4 +1,5 @@
-// P04 · Hotel booking: the same app as P03, in a cleaner structure.
+// P06 · Hotel booking: the P04 app as a modular monolith with four modules
+// (rooms, reservations, payments, notifications). Behaviour is unchanged.
 // mvn -q compile
 // java -cp target/classes hotelbooking.Main          -> the normal demo
 // java -cp target/classes hotelbooking.Main --race   -> two guests book the same room at the same moment
@@ -7,6 +8,15 @@ package hotelbooking;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.stream.Collectors;
+import hotelbooking.notifications.internal.EmailNotificationSender;
+import hotelbooking.reservations.BookingResult;
+import hotelbooking.reservations.BookingService;
+import hotelbooking.reservations.DateRange;
+import hotelbooking.reservations.Guest;
+import hotelbooking.reservations.internal.InMemoryReservationStore;
+import hotelbooking.rooms.Room;
+import hotelbooking.rooms.RoomCatalog;
+import hotelbooking.rooms.internal.InMemoryRoomCatalog;
 
 public class Main {
     static final Room R7 = new Room("R7", "Standard");
@@ -15,15 +25,18 @@ public class Main {
     static final Guest OMAR = new Guest("Omar", "omar@example.com");
     static final Guest NORA = new Guest("Nora", "nora@example.com");
 
+    // The wiring: Main is the ONLY app class allowed to name the modules' internal classes.
+    static final RoomCatalog CATALOG = new InMemoryRoomCatalog(List.of(R7, R8));
+
     public static void main(String[] args) throws InterruptedException {
         if (List.of(args).contains("--race")) runRace(); else runDemo();
     }
 
     static void runDemo() {
-        // The "composition root": the one place that chooses the real store and sender.
+        // The composition root: the one place that chooses the real catalog, store and sender.
         InMemoryReservationStore store = new InMemoryReservationStore();
         EmailNotificationSender email = new EmailNotificationSender();
-        BookingService service = new BookingService(List.of(R7, R8), store, email);
+        BookingService service = new BookingService(CATALOG.all(), store, email);
 
         // These nine lines must stay identical to P03 - refactoring must not change behaviour.
         System.out.println("Free rooms 12-14 Nov: " + names(service.findFreeRooms(nov(12, 14))));
@@ -42,7 +55,7 @@ public class Main {
     static void runRace() throws InterruptedException {
         InMemoryReservationStore store = new InMemoryReservationStore();
         // Each request now spends half a second between checking and saving.
-        BookingService service = new BookingService(List.of(R7, R8), store, new EmailNotificationSender(), 500);
+        BookingService service = new BookingService(CATALOG.all(), store, new EmailNotificationSender(), 500);
         DateRange stay = nov(12, 14);
         BookingResult[] results = new BookingResult[2];
 

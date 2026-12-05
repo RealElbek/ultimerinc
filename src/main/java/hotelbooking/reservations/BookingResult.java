@@ -1,4 +1,4 @@
-package hotelbooking;
+package hotelbooking.reservations;
 
 // What reserve() answers: an outcome (Accepted / Unavailable / InvalidDates),
 // the id when something was saved, and (new for R6) whether the confirmation failed.

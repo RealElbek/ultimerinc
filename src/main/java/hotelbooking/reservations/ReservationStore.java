@@ -1,4 +1,6 @@
-package hotelbooking;
+package hotelbooking.reservations;
+
+import hotelbooking.rooms.Room;
 
 // SOLID "D" (Dependency Inversion): BookingService depends on this promise, not on a list.
 // Today the promise is kept by InMemoryReservationStore; from P07 by a PostgreSQL store.

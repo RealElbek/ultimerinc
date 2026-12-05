@@ -1,10 +1,15 @@
-package hotelbooking;
+package hotelbooking.reservations.internal;
+
+import hotelbooking.reservations.DateRange;
+import hotelbooking.reservations.Reservation;
+import hotelbooking.reservations.ReservationStore;
+import hotelbooking.rooms.Room;
 
 import java.util.ArrayList;
 import java.util.List;
 
-// Keeps reservations in a list in memory (lost when the program stops).
-// It is the P03 ReservationStore, renamed, now implementing the interface.
+// Reservations' internal code: keeps reservations in a list in memory (lost when the program stops).
+// Only Main (the wiring) and the tests may create it; other modules use the ReservationStore contract.
 public class InMemoryReservationStore implements ReservationStore {
     private final List<Reservation> rows = new ArrayList<>();
 

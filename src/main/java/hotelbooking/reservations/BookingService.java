@@ -1,10 +1,14 @@
-package hotelbooking;
+package hotelbooking.reservations;
 
 import java.util.List;
+import hotelbooking.notifications.Confirmation;
+import hotelbooking.notifications.NotificationSender;
+import hotelbooking.rooms.Room;
 
-// Runs every request in order. After the P04 refactoring it depends ONLY on the two interfaces
-// (ReservationStore, NotificationSender); Main decides which real classes to plug in.
-// This is constructor injection: the dependencies come in through the constructor.
+// Reservations module: owns the booking rule (P05 rule cards 1-3).
+// Uses only the PUBLIC contracts of Rooms (Room) and Notifications (NotificationSender, Confirmation);
+// ArchitectureTests fail if it ever imports another module's internal package.
+// Dependencies still come in through the constructor (P04); Main decides which real classes to plug in.
 public class BookingService {
     private final List<Room> rooms;
     private final ReservationStore store;
@@ -37,7 +41,9 @@ public class BookingService {
         Reservation reservation = new Reservation("R" + (101 + store.count()), guest, room, stay);
         store.save(reservation);
         try {
-            notifications.sendConfirmation(reservation);
+            // P06: Notifications gets its own message - the five fields it needs, not the Reservation.
+            notifications.sendConfirmation(new Confirmation(
+                    reservation.id(), guest.email(), room.number(), stay.checkIn(), stay.checkOut()));
         } catch (RuntimeException failure) {
             // R6: the booking is already saved, so a failed message must not undo or hide it.
             return new BookingResult("Accepted", reservation.id(), true);

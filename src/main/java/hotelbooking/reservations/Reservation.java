@@ -1,4 +1,6 @@
-package hotelbooking;
+package hotelbooking.reservations;
+
+import hotelbooking.rooms.Room;
 
 // One booking: links a guest, a room and a stay, and owns its status.
 public class Reservation {

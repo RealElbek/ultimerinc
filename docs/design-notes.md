@@ -38,3 +38,26 @@ The fix: two interfaces (`ReservationStore`, `NotificationSender`), constructor 
 - Demo: the same nine lines as P03.
 - Race: still "Double booking!" — refactoring does not change behaviour, so it also does not fix bugs. P09 fixes the race.
 - R6: a sender that throws does not lose the booking. SMS was added without touching BookingService.
+
+# P06 design notes
+
+## Lock the behaviour
+Before moving anything I ran the P04 tests, the demo and the race: 10 tests green, the same nine lines, still "Double booking!". These are the safety net for the move.
+
+## Module folders
+Four packages, one per P05 context: `rooms`, `reservations`, `payments`, `notifications`. Each has a public part (classes directly in the package) and an `internal` package that other modules must not use.
+
+## Notifications gets its own message
+`NotificationSender` now takes a `Confirmation` (the 5 fields of the P05 event ReservationConfirmed) instead of `Reservation`. So Notifications no longer depends on Reservations — the P05 context map arrow only goes one way.
+
+## Wiring
+`Main` is the only app class that names internal classes (`InMemoryRoomCatalog`, `InMemoryReservationStore`, `EmailNotificationSender`). Tests may name them too.
+
+## Architecture tests
+Three borders: (1) reservations uses only public contracts; (2) rooms depends on no other module; (3) payments and notifications never depend on reservations. I added a 4th ArchUnit rule (only Main may use `rooms.internal`) and an `ImportBorderTests` class that checks the 3 borders by reading import lines.
+
+## Break it on purpose
+I added `import hotelbooking.notifications.internal.EmailNotificationSender;` to BookingService. The check went red and named the file and the import. I removed the line and it went green again (see proof/P06-output.txt).
+
+## Prove and decide
+Same tests, same nine demo lines, race still there. Decision written in docs/adr-001-modular-monolith.md.

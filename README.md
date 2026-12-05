@@ -7,6 +7,7 @@ One app, improved practice by practice. Every practice is one commit with a git 
 | P03 | Hotel UML | First version: UML diagrams, in-memory booking, race demo, `--check` self-test | [P03](docs/practice-log/P03.md) |
 | P04 | Refactor | Maven project, SOLID: two interfaces, one class per file, 10 tests, R6 | [P04](docs/practice-log/P04.md) |
 | P05 | Contexts | Docs only: quality scenarios S1–S6, four bounded contexts, rule owners, context map | [P05](docs/practice-log/P05.md) |
+| P06 | Modules | Four modules with public contracts + internal code, ArchUnit border tests, ADR-001 | [P06](docs/practice-log/P06.md) |
 
 ## Run
 ```bash

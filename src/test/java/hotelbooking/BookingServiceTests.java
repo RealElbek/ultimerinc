@@ -1,6 +1,7 @@
 package hotelbooking;
 
-// Tests for the booking service after the P04 refactoring.
+// Tests for the booking service after the P06 move into modules.
+// Only the imports and the fake sender changed since P04 - the behaviour checks are the same.
 // Run them from the hotel-booking folder: mvn -q test
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -9,6 +10,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import hotelbooking.notifications.Confirmation;
+import hotelbooking.notifications.NotificationSender;
+import hotelbooking.notifications.internal.SmsNotificationSender;
+import hotelbooking.reservations.BookingResult;
+import hotelbooking.reservations.BookingService;
+import hotelbooking.reservations.DateRange;
+import hotelbooking.reservations.Guest;
+import hotelbooking.reservations.internal.InMemoryReservationStore;
+import hotelbooking.rooms.Room;
 import org.junit.jupiter.api.Test;
 
 // A stand-in ("fake") sender for tests: remembers what it would send, or fails on purpose.
@@ -22,9 +32,9 @@ class FakeNotificationSender implements NotificationSender {
     }
 
     @Override
-    public void sendConfirmation(Reservation reservation) {
+    public void sendConfirmation(Confirmation confirmation) {
         if (fail) throw new IllegalStateException("The mail server is down.");
-        sent.add(reservation.id());
+        sent.add(confirmation.reservationId());
     }
 }
 

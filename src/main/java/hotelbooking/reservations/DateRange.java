@@ -1,4 +1,4 @@
-package hotelbooking;
+package hotelbooking.reservations;
 
 import java.time.LocalDate;
 import java.time.format.TextStyle;
