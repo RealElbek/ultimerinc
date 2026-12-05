@@ -36,3 +36,8 @@ A booking can be looked up by its id.
 Check: R101 → Maya, R7, 12–14 November, Confirmed.
 Proof: View R101: Maya, R7, 12-14 Nov, Cancelled (after the cancel — the history is kept)
 Proof (`--check`): PASS R5 view R101 → "Maya, R7, 12-14 Nov, Confirmed"
+
+## R6 · A failed confirmation never loses a booking (new in P04)
+If the email or SMS cannot be sent, the booking stays saved and Accepted; the answer says the notification failed.
+Check: the mail server is down, Maya books R7 for 12–14 November → Accepted R101, notificationFailed = true, 1 reservation saved.
+Proof: test `a_failed_confirmation_keeps_the_booking` passes (FakeNotificationSender throws on purpose).

@@ -19,3 +19,22 @@ Nora gets **Accepted R102**: her first night is the 14th, and Maya's last night 
 Prediction: R7 will have **2** Confirmed reservations, because both requests check before either one saves.
 
 What happened: Both Maya's and Omar's requests called `hasOverlap` while the store was still empty, so both got `false` and both were saved — a double booking. The problem is the gap between `store.hasOverlap(room, stay)` and `store.save(reservation)` in `reserve()`: another request can change the store in between (check-then-act race condition). P09 will fix it in the database.
+
+# P04 design notes
+
+## Refactoring
+Refactoring means changing the structure of the code without changing what it does. Before I moved anything, I locked the behaviour with 6 tests that pass on the P03 code; after every small move I ran them again. If a test goes red, the last move was wrong.
+
+## What our code breaks
+- **D – Dependency Inversion:** BookingService created/used the concrete `ReservationStore` (a list) and `EmailSender`. A high-level rule ("book a room") depended on low-level details (a list, email).
+- **O – Open/Closed:** adding SMS meant opening BookingService and editing its constructor and `reserve()`.
+- **S – Single Responsibility:** the whole program lived in one file; one class was both the demo and the entry point for all classes.
+- Consequence: we could not test "email fails" because tests always went through the real EmailSender.
+
+The fix: two interfaces (`ReservationStore`, `NotificationSender`), constructor injection, one class per file, and `Main` as the only place that chooses the real classes.
+
+## Proof
+- Tests: 8 course tests + 2 of my own pass (see `proof/P04-output.txt`).
+- Demo: the same nine lines as P03.
+- Race: still "Double booking!" — refactoring does not change behaviour, so it also does not fix bugs. P09 fixes the race.
+- R6: a sender that throws does not lose the booking. SMS was added without touching BookingService.

@@ -5,13 +5,15 @@ One app, improved practice by practice. Every practice is one commit with a git 
 | Practice | Topic | What changed | Log |
 |---|---|---|---|
 | P03 | Hotel UML | First version: UML diagrams, in-memory booking, race demo, `--check` self-test | [P03](docs/practice-log/P03.md) |
+| P04 | Refactor | Maven project, SOLID: two interfaces, one class per file, 10 tests, R6 | [P04](docs/practice-log/P04.md) |
 
 ## Run
 ```bash
-java HotelBooking.java          # demo
-java HotelBooking.java --race   # the double-booking race
-java HotelBooking.java --check  # requirement checks
+mvn -q test
+mvn -q compile
+java -cp target/classes hotelbooking.Main          # demo
+java -cp target/classes hotelbooking.Main --race   # the double-booking race
 ```
-Requires JDK 17+ (built with JDK 21).
+Requires JDK 17+ and Maven.
 
-See the history per practice: `git log --oneline --decorate` and `git show P03 --stat`.
+See one practice: `git show P04 --stat`, or check it out: `git checkout P04`.
