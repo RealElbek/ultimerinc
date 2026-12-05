@@ -41,4 +41,11 @@ public class InMemoryIdempotencyStore implements IdempotencyStore {
             keys.remove(key);
         }
     }
+
+    @Override
+    public void releaseFor(String reservationId) {
+        synchronized (gate) {
+            keys.values().removeIf(entry -> reservationId.equals(entry.reservationId()));
+        }
+    }
 }

@@ -1,12 +1,13 @@
 package hotelbooking.reservations;
 
+import java.util.Map;
 import hotelbooking.rooms.Room;
 
-// SOLID "D" (Dependency Inversion): BookingService depends on this promise, not on a list.
-// Today the promise is kept by InMemoryReservationStore; from P07 by a PostgreSQL store.
+// What BookingService needs from storage. Today a list in memory; from P07 a database.
 public interface ReservationStore {
     int count();
 
+    // P12c: true when a Pending or a Confirmed reservation holds the room for at least one of these nights.
     boolean hasOverlap(Room room, DateRange stay);
 
     // The id for the next reservation.
@@ -22,13 +23,23 @@ public interface ReservationStore {
 
     // Writes the reservation.
     //
-    // Throws OverlapRejectedException if writing it would give the room two Confirmed reservations
-    // covering the same night. The pre-check in reserve usually catches that first; this promise is
-    // what makes the rule true when two requests check at the same moment.
+    // Throws OverlapRejectedException if writing it would give the room two reservations that hold it
+    // (Pending or Confirmed) covering the same night. The pre-check in hold usually catches that first;
+    // this promise is what makes the rule true when two requests check at the same moment.
     void save(Reservation reservation);
 
-    // Returns null when no reservation has that id.
+    // Returns null when no reservation has that id. Asked twice in one transaction, it hands back the same
+    // Reservation, so a change made through one is never lost to the other.
     Reservation find(String id);
 
+    // Confirmed reservations only: a Pending one holds the room but is not booked yet.
     int countConfirmed(Room room, DateRange stay);
+
+    // P12c Step 5: the special request, read under a row lock (null when there is no such reservation),
+    // and the two ways to write it.
+    SpecialRequestState lockSpecialRequest(String id);
+
+    void writeSpecialRequest(String id, String text, Map<String, Integer> version);
+
+    void keepClash(String id, SpecialRequestState kept, String otherText, Map<String, Integer> otherVersion);
 }

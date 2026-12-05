@@ -111,3 +111,8 @@ It works for one process only. Proven: two instances (5080, 5081) — the databa
 - Booking (hotel DB) + deposit (payments DB) must both happen or neither: 2PC with a `decisions` log.
 - Crash between the phases leaves both prepared and locked; the decision log says what to do. My RecoverPrepared tool applies it (presumed abort when no decision).
 - Cost measured: +3.0 ms median per booking. Weakness: the coordinator blocks both databases while it is down.
+
+# P12c design notes
+- Outbox: the note is written with the booking; the relay publishes it; the email service ignores duplicates. Crash before marking → published twice, emailed once.
+- Saga replaces 2PC: hold → charge → confirm, with compensations (release, refund). A compensation that cannot succeed (closed card) becomes `stuck` for a human.
+- Version vectors: stale edit → 409 VersionStale; edits that did not see each other → 409 EditClash, both kept in `clashes`.

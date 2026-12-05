@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted - P12b.
+Superseded by ADR-008 (P12c): the money is with a card company now, which does not speak two-phase commit.
 
 ## Context
 

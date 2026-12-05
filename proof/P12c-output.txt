@@ -1,0 +1,200 @@
+# P12c proof - run on Sat Dec  5 16:43:37 +05 2026 - openjdk version "25" 2025-09-16
+
+## docker compose down -v && up (db/init.sql changed, so the database is created again)
+ Volume hotel-booking_replica-data Removed 
+ Network hotel-booking_default Removed 
+ Container hotel-booking-cache-1 Healthy 
+ Container hotel-booking-payments-1 Healthy 
+ Container hotel-booking-replica-1 Healthy 
+
+## mvn test
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.102 s -- in hotelbooking.SagaTests
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.017 s -- in hotelbooking.VersionTests
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.114 s -- in hotelbooking.MyConcurrencyTests
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.038 s -- in hotelbooking.ImportBorderTests
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.116 s -- in hotelbooking.MyQueueTests
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.037 s -- in hotelbooking.BookingServiceTests
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.224 s -- in hotelbooking.OutboxTests
+[INFO] Tests run: 25, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.598 s -- in hotelbooking.ApiTests
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.075 s -- in hotelbooking.MyApiEdgeCaseTests
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.785 s -- in hotelbooking.ArchitectureTests
+[INFO] Tests run: 64, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::staticFieldBase has been called by com.google.inject.internal.aop.HiddenClassDefiner (file:/Users/macbook/Desktop/advanced/_tools/apache-maven-3.9.11/lib/guice-5.1.0-classes.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.inject.internal.aop.HiddenClassDefiner
+WARNING: sun.misc.Unsafe::staticFieldBase will be removed in a future release
+
+## java -jar target/hotel-booking-1.0.jar --demo
+Free rooms 12-14 Nov: R7, R8
+Maya books R7 12-14 Nov: Accepted R101
+Omar books R7 13-15 Nov: Unavailable
+Nora books R7 14-16 Nov: Accepted R102
+Omar books R8 15-15 Nov: InvalidDates
+Free rooms 12-14 Nov: R8
+Maya cancels R101: True
+Free rooms 12-14 Nov: R7, R8
+Confirmation emails sent: 2
+View R101: Maya, R7, 12-14 Nov, Cancelled
+
+## java -jar target/hotel-booking-1.0.jar --race
+Maya and Omar both book R7 for 12-14 Nov at the same moment...
+Maya: Accepted R101
+Omar: Unavailable
+Confirmed reservations for R7 on 12-14 Nov: 1
+Only one guest has R7.
+
+## the broker answers
+PONG
+
+## a normal booking: Maya R7 (outbox note -> relay -> broker -> email service)
+
+## start the API ()
+API up after 9s (pid 47022)
+
+POST /reservations  (body: docs/requests/maya-r7.json)
+201
+{"id":"R101","status":"Confirmed","notificationFailed":false}
+API stopped
+
+## OUTBOX: kill the relay after it publishes and before it marks the note sent (HOTEL_CRASH_BEFORE_MARK=1)
+
+## start the API (HOTEL_CRASH_BEFORE_MARK=1)
+API up after 8s (pid 47049)
+
+POST /reservations  (body: docs/requests/nora-r7.json)
+201
+{"id":"R102","status":"Confirmed","notificationFailed":false}
+app process ended
+HOTEL_CRASH_BEFORE_MARK: note 9002 is published and not marked sent - stopping now.
+  id  |      event       | reservation_id | sent 
+------+------------------+----------------+------
+ 9001 | BookingConfirmed | R101           | t
+ 9002 | BookingConfirmed | R102           | f
+(2 rows)
+
+
+## start the app again normally
+
+## start the API ()
+API up after 9s (pid 47075)
+Email for R102 sent (note 9002).
+Note 9002 again: already handled, no second email.
+  id  | sent 
+------+------
+ 9001 | t
+ 9002 | t
+(2 rows)
+
+ note_id | reservation_id 
+---------+----------------
+    9001 | R101
+    9002 | R102
+(2 rows)
+
+XLEN notes: 3
+API stopped
+
+## SAGA: kill the app after the deposit is charged (HOTEL_CRASH_AFTER_CHARGE=1)
+
+## start the API (HOTEL_CRASH_AFTER_CHARGE=1)
+API up after 8s (pid 47109)
+
+POST /reservations  (body: docs/requests/nora-r8.json)
+000
+
+app process ended
+HOTEL_CRASH_AFTER_CHARGE: c-R103 is charged and the run still says room_reserved - stopping now.
+
+## meanwhile: the front desk takes R8 out of service, and Nora's card is closed
+UPDATE 1
+UPDATE 1
+
+## start the app again normally: recovery carries the saga on
+
+## start the API ()
+API up after 8s (pid 47137)
+Recovery: R103 was room_reserved, now stuck.
+ reservation_id | state |    outcome    |                   note                    
+----------------+-------+---------------+-------------------------------------------
+ R101           | done  | Booked        | 
+ R102           | done  | Booked        | 
+ R103           | stuck | RoomWithdrawn | refund r-R103 refused: the card is closed
+(3 rows)
+
+  id  |  status   
+------+-----------
+ R101 | Confirmed
+ R102 | Confirmed
+ R103 | Cancelled
+(3 rows)
+
+ request_id |  kind  | amount 
+------------+--------+--------
+ c-R101     | charge | 240.00
+ c-R102     | charge | 240.00
+ c-R103     | charge | 240.00
+(3 rows)
+
+      guest_email      | balance | closed 
+-----------------------+---------+--------
+ ali@example.com       |  100.00 | f
+ guest10R7@example.com |  500.00 | f
+ guest10R8@example.com |  500.00 | f
+ guest11R7@example.com |  500.00 | f
+ guest11R8@example.com |  500.00 | f
+ guest12R7@example.com |  500.00 | f
+ guest12R8@example.com |  500.00 | f
+ guest13R7@example.com |  500.00 | f
+ guest13R8@example.com |  500.00 | f
+ guest14R7@example.com |  500.00 | f
+ guest14R8@example.com |  500.00 | f
+ guest15R7@example.com |  500.00 | f
+ guest15R8@example.com |  500.00 | f
+ guest1R7@example.com  |  500.00 | f
+ guest1R8@example.com  |  500.00 | f
+ guest2R7@example.com  |  500.00 | f
+ guest2R8@example.com  |  500.00 | f
+ guest3R7@example.com  |  500.00 | f
+ guest3R8@example.com  |  500.00 | f
+ guest4R7@example.com  |  500.00 | f
+ guest4R8@example.com  |  500.00 | f
+ guest5R7@example.com  |  500.00 | f
+ guest5R8@example.com  |  500.00 | f
+ guest6R7@example.com  |  500.00 | f
+ guest6R8@example.com  |  500.00 | f
+ guest7R7@example.com  |  500.00 | f
+ guest7R8@example.com  |  500.00 | f
+ guest8R7@example.com  |  500.00 | f
+ guest8R8@example.com  |  500.00 | f
+ guest9R7@example.com  |  500.00 | f
+ guest9R8@example.com  |  500.00 | f
+ maya@example.com      |  260.00 | f
+ nora@example.com      |   20.00 | t
+ omar@example.com      |  500.00 | f
+(34 rows)
+
+
+## CLASH: three edits of R101's special request, based on different versions
+PUT maya-late-checkout
+HTTP/1.1 200 
+Set-Cookie: hotel-wrote-at=1796471102484; Path=/; Max-Age=5; Expires=Sat, 05 Dec 2026 11:45:07 GMT; HttpOnly; SameSite=Lax
+{"id":"R101","specialRequest":"late checkout","version":{"A":1}}
+
+PUT maya-early-check-in
+HTTP/1.1 409 
+{"title":"VersionStale","status":409,"detail":"Your copy is older than the reservation's: read it again, then make your change."}
+
+PUT front-desk-extra-bed
+HTTP/1.1 409 
+{"title":"EditClash","status":409,"detail":"This change and the reservation's were made without seeing each other. Both are kept; the front desk will decide."}
+
+ id | reservation_id | kept_request  | kept_version | other_request | other_version |          noticed_at           
+----+----------------+---------------+--------------+---------------+---------------+-------------------------------
+  1 | R101           | late checkout | {"A": 1}     | extra bed     | {"B": 1}      | 2026-12-05 11:45:02.568365+00
+(1 row)
+
+API stopped
+
+## leave the hotel as we found it
+UPDATE 2

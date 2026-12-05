@@ -33,30 +33,41 @@ public class PostgresIdempotencyStore implements IdempotencyStore {
             // A savepoint, so a refused INSERT rolls back only this statement. Without it PostgreSQL
             // would abort the request's whole transaction, and the SELECT below could not run.
             Savepoint savepoint = connection.setSavepoint("claim_key");
-            try (PreparedStatement insert = connection.prepareStatement(
-                    "INSERT INTO idempotency_keys (key, request_hash) VALUES (?, ?)")) {
-                insert.setString(1, key);
-                insert.setString(2, requestHash);
-                insert.executeUpdate(); // INSERT now: the primary key answers here
+            try {
+                insert(connection, key, requestHash); // INSERT now: the primary key answers here
             } catch (SQLException failure) {
                 if (!UNIQUE_VIOLATION.equals(failure.getSQLState())) {
                     throw failure; // anything else is a real fault, not a retry
                 }
                 connection.rollback(savepoint);
-                return stored(connection, key);
+                KeyClaim stored = stored(connection, key);
+                if (stored != null) return stored;
+                // P12c: the key was there when the INSERT collided and is gone now - a saga decided
+                // "not booked" and released it in between. So the key is free: claim it once more.
+                insert(connection, key, requestHash);
+                return new KeyClaim(true, null, null);
             }
             connection.releaseSavepoint(savepoint);
             return new KeyClaim(true, null, null);
         });
     }
 
-    // The hash and the reservation the first request stored under this key.
+    private static void insert(Connection connection, String key, String requestHash) throws SQLException {
+        try (PreparedStatement insert = connection.prepareStatement(
+                "INSERT INTO idempotency_keys (key, request_hash) VALUES (?, ?)")) {
+            insert.setString(1, key);
+            insert.setString(2, requestHash);
+            insert.executeUpdate();
+        }
+    }
+
+    // The hash and the reservation the first request stored under this key, or null when the key is gone.
     private static KeyClaim stored(Connection connection, String key) throws SQLException {
         try (PreparedStatement select = connection.prepareStatement(
                 "SELECT request_hash, reservation_id FROM idempotency_keys WHERE key = ?")) {
             select.setString(1, key);
             try (ResultSet row = select.executeQuery()) {
-                row.next();
+                if (!row.next()) return null;
                 return new KeyClaim(false, row.getString("request_hash"), row.getString("reservation_id"));
             }
         }
@@ -70,6 +81,11 @@ public class PostgresIdempotencyStore implements IdempotencyStore {
     @Override
     public void release(String key) {
         update("DELETE FROM idempotency_keys WHERE key = ?", key);
+    }
+
+    @Override
+    public void releaseFor(String reservationId) {
+        update("DELETE FROM idempotency_keys WHERE reservation_id = ?", reservationId);
     }
 
     private void update(String sql, String... values) {

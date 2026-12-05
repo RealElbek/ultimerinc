@@ -3,7 +3,9 @@ package hotelbooking.api;
 import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Reservation;
 import hotelbooking.reservations.ReservationStore;
+import hotelbooking.reservations.SpecialRequestState;
 import hotelbooking.rooms.Room;
+import java.util.Map;
 
 // Passes every call on to the real store and counts it: each call is one question to the database.
 public class CountingReservationStore implements ReservationStore {
@@ -49,5 +51,23 @@ public class CountingReservationStore implements ReservationStore {
     public int countConfirmed(Room room, DateRange stay) {
         stats.databaseQueries.incrementAndGet();
         return store.countConfirmed(room, stay);
+    }
+
+    @Override
+    public SpecialRequestState lockSpecialRequest(String id) {
+        stats.databaseQueries.incrementAndGet();
+        return store.lockSpecialRequest(id);
+    }
+
+    @Override
+    public void writeSpecialRequest(String id, String text, Map<String, Integer> version) {
+        stats.databaseQueries.incrementAndGet();
+        store.writeSpecialRequest(id, text, version);
+    }
+
+    @Override
+    public void keepClash(String id, SpecialRequestState kept, String otherText, Map<String, Integer> otherVersion) {
+        stats.databaseQueries.incrementAndGet();
+        store.keepClash(id, kept, otherText, otherVersion);
     }
 }

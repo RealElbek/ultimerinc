@@ -1,17 +1,18 @@
 package hotelbooking.api;
 
+import hotelbooking.api.BookingSaga.Outcome;
+import hotelbooking.api.BookingSaga.SagaAnswer;
 import hotelbooking.api.ReadYourWrites.ReadAnswer;
 import hotelbooking.api.ReadYourWrites.ReadFrom;
 import hotelbooking.api.ReadYourWrites.ReadWork;
-import hotelbooking.notifications.CountingNotificationSender;
-import hotelbooking.reservations.BookingResult;
+import hotelbooking.notifications.NotificationCounts;
 import hotelbooking.reservations.BookingService;
 import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Guest;
 import hotelbooking.reservations.IdempotencyStore;
-import hotelbooking.reservations.KeyClaim;
 import hotelbooking.reservations.Reservation;
 import hotelbooking.reservations.ReservationStatus;
+import hotelbooking.reservations.SpecialRequestEdit;
 import hotelbooking.rooms.Room;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -27,8 +28,11 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.BiFunction;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -38,20 +42,21 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-// The HTTP API: four endpoints that turn HTTP requests into BookingService calls and back,
-// GET /stats with what the searches cost, and the cache for the search. It lives outside the four
-// modules and uses only their public contracts; Main decides which store the endpoints use,
-// through the unit of work.
+// The HTTP API: the endpoints that turn HTTP requests into BookingService calls and back, GET /stats
+// with what the searches cost, and the cache for the search. It lives outside the four modules and uses
+// only their public contracts; Main decides which store the endpoints use, through the unit of work -
+// and, from P12c, books through the saga.
 @RestController
 public class HotelApi {
-    // Runs one request's work with a BookingService and the store of idempotency keys, then saves
-    // whatever changed. P11 gives the two the same transaction, so a key and the booking it
-    // produced are written together or not at all.
+    // Runs one request's work with a BookingService and the store of idempotency keys, saves whatever
+    // changed, and commits when work returns. From P12c only a cancel and a special request use it: a
+    // booking is a saga of several transactions, run by BookingSaga.java.
     @FunctionalInterface
     public interface UnitOfWork {
         ResponseEntity<?> run(BiFunction<BookingService, IdempotencyStore, ResponseEntity<?>> work);
@@ -60,40 +65,49 @@ public class HotelApi {
     static final List<String> FIELDS = List.of("guestName", "guestEmail", "room", "checkIn", "checkOut");
     static final String BODY_DETAIL = "The body must be JSON with guestName, guestEmail, room, checkIn and checkOut.";
     static final String DATE_DETAIL = "checkIn and checkOut must be dates such as 2026-11-12.";
+    // P12c Step 5: the longest special request the database takes (the CHECK in db/init.sql).
+    static final int SPECIAL_REQUEST_LIMIT = 200;
+    static final String EDIT_DETAIL = "The body must be JSON with specialRequest (text of 1 to 200 characters, or null) "
+        + "and basedOn (the version you read, such as {\"A\": 1}).";
 
     record RoomJson(String number, String type) {}
     record Availability(String checkIn, String checkOut, List<RoomJson> rooms, String next) {}
     record Booked(String id, String status, boolean notificationFailed) {}
-    record ReservationJson(String id, String room, String checkIn, String checkOut, String status) {}
+    record ReservationJson(String id, String room, String checkIn, String checkOut, String status, String specialRequest,
+                           Map<String, Integer> version) {}
+    record SpecialRequestJson(String id, String specialRequest, Map<String, Integer> version) {}
     // Problem details (RFC 9457): every error has the same three keys.
     record Problem(String title, int status, String detail) {}
+    // P12c Step 5: what a special-request body asked for - the text, and the version it was based on.
+    record EditRequest(String text, Map<String, Integer> basedOn) {}
 
     private final List<Room> rooms;
+    private final BookingSaga saga;
     private final UnitOfWork unitOfWork;
     private final ReadWork reads;
     private final ReadYourWrites ownWrites;
     private final Stats stats;
     private final AvailabilityCache cache;
-    private final CountingNotificationSender notifications;
+    private final Supplier<NotificationCounts> notificationCounts;
 
-    public HotelApi(List<Room> rooms, UnitOfWork unitOfWork, ReadWork reads, ReadYourWrites ownWrites,
+    public HotelApi(List<Room> rooms, BookingSaga saga, UnitOfWork unitOfWork, ReadWork reads, ReadYourWrites ownWrites,
                     Stats stats, AvailabilityCache cache) {
-        this(rooms, unitOfWork, reads, ownWrites, stats, cache, null);
+        this(rooms, saga, unitOfWork, reads, ownWrites, stats, cache, null);
     }
 
-    public HotelApi(List<Room> rooms, UnitOfWork unitOfWork, ReadWork reads, ReadYourWrites ownWrites,
-                    Stats stats, AvailabilityCache cache, CountingNotificationSender notifications) {
+    public HotelApi(List<Room> rooms, BookingSaga saga, UnitOfWork unitOfWork, ReadWork reads, ReadYourWrites ownWrites,
+                    Stats stats, AvailabilityCache cache, Supplier<NotificationCounts> notificationCounts) {
         this.rooms = rooms;
+        this.saga = saga;
         this.unitOfWork = unitOfWork;
         this.reads = reads;
         this.ownWrites = ownWrites;
         this.stats = stats;
         this.cache = cache;
-        this.notifications = notifications;
+        this.notificationCounts = notificationCounts;
     }
 
-    // P12b: public, because Main answers with a problem too when the two databases cannot both commit.
-    public static ResponseEntity<?> problem(int status, String title, String detail) {
+    static ResponseEntity<?> problem(int status, String title, String detail) {
         return ResponseEntity.status(status).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(new Problem(title, status, detail));
     }
 
@@ -129,16 +143,66 @@ public class HotelApi {
         }
     }
 
-    // Turns a booking answer into an HTTP status code and a JSON body (L04).
-    static ResponseEntity<?> toHttp(BookingResult result) {
-        return switch (result.outcome()) {
-            case "Accepted" -> ResponseEntity.status(201).body(new Booked(result.reservationId(), "Confirmed", result.notificationFailed()));
-            case "Unavailable" -> problem(409, "Unavailable", "The room is booked for at least one night of this stay.");
-            // P12b: the deposit is taken with the booking, so a deposit that cannot be taken is an answer too.
-            case "DepositDeclined" -> problem(402, "DepositDeclined", "The deposit for this stay could not be taken.");
-            case "PaymentsUnavailable" -> problem(503, "NotBooked", "The payments database did not answer, so nothing was booked.");
-            default -> problem(400, "InvalidDates", "checkOut must be after checkIn.");
+    // Turns the saga's answer into an HTTP status code and a JSON body (L04).
+    static ResponseEntity<?> toHttp(SagaAnswer answer) {
+        if (answer.outcome() == Outcome.BOOKED) {
+            // The confirmation is a row in the same commit as the booking (the outbox): it cannot fail apart.
+            return ResponseEntity.status(201).body(new Booked(answer.reservationId(), "Confirmed", false));
+        }
+        if (answer.outcome() == Outcome.DEPOSIT_DECLINED) {
+            return problem(402, "DepositDeclined", "The card company declined the deposit for this stay. Nothing was taken.");
+        }
+        if (answer.outcome() == Outcome.ROOM_WITHDRAWN) {
+            return problem(409, "RoomWithdrawn", "The room went out of service before the booking could be confirmed. "
+                + "Any deposit taken is being refunded.");
+        }
+        if (answer.outcome() == Outcome.DEPOSIT_UNCONFIRMED) {
+            return problem(503, "DepositUnconfirmed", "The card company did not answer, so nothing was booked. "
+                + "Any deposit it took will be refunded.");
+        }
+        if (answer.inProgress()) {
+            return ResponseEntity.status(409).header(HttpHeaders.RETRY_AFTER, "1").contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(new Problem("BookingInProgress", 409, "This booking is still being made. Send the same request again in a moment."));
+        }
+        if (answer.keyReused()) return problem(422, "IdempotencyKeyReused", "This key was used for a different request.");
+        if ("Unavailable".equals(answer.refused())) {
+            return problem(409, "Unavailable", "The room is booked, or out of service, for at least one night of this stay.");
+        }
+        return problem(400, "InvalidDates", "checkOut must be after checkIn.");
+    }
+
+    // P12c Step 5: what happened to one special-request edit.
+    static ResponseEntity<?> editToHttp(SpecialRequestEdit edit, String reservationId) {
+        return switch (edit.outcome()) {
+            case APPLIED -> ResponseEntity.ok(new SpecialRequestJson(reservationId, edit.text(), edit.version()));
+            case STALE -> problem(409, "VersionStale", "Your copy is older than the reservation's: read it again, then make "
+                + "your change.");
+            case CLASH -> problem(409, "EditClash", "This change and the reservation's were made without seeing each other. "
+                + "Both are kept; the front desk will decide.");
+            case AHEAD -> problem(400, "InvalidRequest", "basedOn counts changes on machine A that machine A never made.");
+            case NOT_FOUND -> problem(404, "NotFound", "There is no confirmed reservation " + reservationId + ".");
         };
+    }
+
+    // The special request and the version it was based on, or null if the body is not that.
+    static EditRequest parseEdit(Map<String, Object> body) {
+        if (body == null || !body.containsKey("specialRequest") || !body.containsKey("basedOn")) return null;
+        Object text = body.get("specialRequest");
+        // null is the only way to say "nothing": an empty text is refused, not stored as a second "nothing".
+        // The length counts characters as the database does, so a letter outside the basic plane counts once.
+        if (text != null && (!(text instanceof String request) || request.isEmpty()
+                || request.codePointCount(0, request.length()) > SPECIAL_REQUEST_LIMIT)) {
+            return null;
+        }
+        if (!(body.get("basedOn") instanceof Map<?, ?> basedOn)) return null;
+        Map<String, Integer> version = new TreeMap<>();
+        for (Map.Entry<?, ?> counter : basedOn.entrySet()) {
+            // A counter is a 32-bit whole number (format: int32), never negative. Jackson reads a number past
+            // 2147483647 as a Long and one with a point as a Double, so neither is an Integer here.
+            if (!(counter.getValue() instanceof Integer count) || count < 0) return null;
+            version.put(String.valueOf(counter.getKey()), count);
+        }
+        return new EditRequest((String) text, version);
     }
 
     // Cursor pagination (L04): the free rooms after the last one the client has seen, in text order.
@@ -157,7 +221,7 @@ public class HotelApi {
 
     @GetMapping("/stats")
     public ResponseEntity<?> readStats() {
-        return ResponseEntity.ok(notifications == null ? stats.counts() : stats.counts(notifications.counts()));
+        return ResponseEntity.ok(notificationCounts == null ? stats.counts() : stats.counts(notificationCounts.get()));
     }
 
     @GetMapping("/rooms/availability")
@@ -199,10 +263,14 @@ public class HotelApi {
     public ResponseEntity<?> findReservation(@PathVariable String id, HttpServletRequest request, HttpServletResponse response) {
         return answered(response, reads.run(ownWrites.choose(request), service -> {
             Reservation found = service.findReservation(id);
-            if (found == null) return problem(404, "NotFound", "There is no reservation " + id + ".");
+            // A booking still being made is not shown yet: P12b's readers were promised Confirmed or Cancelled,
+            // with nothing to fall back on for a status they do not know.
+            if (found == null || found.status() == ReservationStatus.PENDING) {
+                return problem(404, "NotFound", "There is no reservation " + id + ".");
+            }
             return ResponseEntity.ok(new ReservationJson(found.id(), found.room().number(),
-                found.stay().checkIn().toString(), found.stay().checkOut().toString(),
-                found.status() == ReservationStatus.CONFIRMED ? "Confirmed" : "Cancelled"));
+                found.stay().checkIn().toString(), found.stay().checkOut().toString(), found.status().text(),
+                found.specialRequest(), found.version()));
         }));
     }
 
@@ -220,35 +288,12 @@ public class HotelApi {
         if (room == null) return problem(400, "UnknownRoom", "There is no room " + body.get("room") + ".");
 
         Guest guest = new Guest((String) body.get("guestName"), (String) body.get("guestEmail"));
-        // P11: no Idempotency-Key header means exactly the P10 behaviour. Only a request that
-        // carries one takes the new path.
+        // P11: no Idempotency-Key header means exactly the P10 behaviour. P12c: the saga claims the key in
+        // its first transaction, and answers a repeat from the run the key produced.
         String hash = requestHash((String) body.get("guestName"), (String) body.get("guestEmail"),
             (String) body.get("room"), (String) body.get("checkIn"), (String) body.get("checkOut"));
-
-        ResponseEntity<?> answer = unitOfWork.run((service, keys) -> {
-            if (key == null) return toHttp(service.reserve(guest, room, new DateRange(start, end)));
-
-            // 1. Claim the key. The database decides who was first.
-            KeyClaim claim = keys.claim(key, hash);
-            if (!claim.claimed()) {
-                // 2. Seen before. Is it the same request, or the same key on a different one?
-                if (!claim.storedHash().equals(hash)) {
-                    return problem(422, "IdempotencyKeyReused", "This key was used for a different request.");
-                }
-                return ResponseEntity.status(201).body(new Booked(claim.storedReservationId(), "Confirmed", false));
-            }
-
-            // 3. A new key: do the booking exactly as P10 does.
-            BookingResult booking = service.reserve(guest, room, new DateRange(start, end));
-            if (booking.outcome().equals("Accepted") && booking.reservationId() != null) {
-                keys.complete(key, booking.reservationId()); // 4. the key now answers for this reservation
-            } else {
-                keys.release(key);                           // refused: let a later attempt try again
-            }
-            return toHttp(booking);
-        });
+        ResponseEntity<?> answer = toHttp(saga.book(guest, room, new DateRange(start, end), key, hash));
         if (answer.getStatusCode().value() == 201) {
-            cache.invalidate();             // after the unit of work: the booking is saved in PostgreSQL
             ownWrites.remember(response);   // P12: her next reads go to the primary for a while
         }
         return answer;
@@ -266,9 +311,23 @@ public class HotelApi {
         return answer;
     }
 
-    // A body that is not JSON at all.
+    // P12c Step 5: the guest's special request, with the version it was based on.
+    @PutMapping("/reservations/{id}/special-request")
+    public ResponseEntity<?> updateSpecialRequest(@PathVariable String id, @RequestBody(required = false) Map<String, Object> body,
+                                                  HttpServletResponse response) {
+        EditRequest edit = parseEdit(body);
+        if (edit == null) return problem(400, "InvalidRequest", EDIT_DETAIL);
+        ResponseEntity<?> answer = unitOfWork.run((service, keys) ->
+            editToHttp(service.editSpecialRequest(id, edit.text(), edit.basedOn()), id));
+        if (answer.getStatusCode().value() == 200) {
+            ownWrites.remember(response);   // P12: her next read must show her new version, not the replica's old one
+        }
+        return answer;
+    }
+
+    // A body that is not JSON at all never reaches an endpoint, so the detail is chosen here, by path.
     @ExceptionHandler({HttpMessageNotReadableException.class, HttpMediaTypeNotSupportedException.class})
-    public ResponseEntity<?> notJson() {
-        return problem(400, "InvalidRequest", BODY_DETAIL);
+    public ResponseEntity<?> notJson(HttpServletRequest request) {
+        return problem(400, "InvalidRequest", request.getRequestURI().endsWith("/special-request") ? EDIT_DETAIL : BODY_DETAIL);
     }
 }
