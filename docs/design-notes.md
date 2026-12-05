@@ -61,3 +61,17 @@ I added `import hotelbooking.notifications.internal.EmailNotificationSender;` to
 
 ## Prove and decide
 Same tests, same nine demo lines, race still there. Decision written in docs/adr-001-modular-monolith.md.
+
+# P07 design notes
+
+## Where the API lives
+`api/HotelApi` sits outside the four modules and uses only their public contracts. It translates HTTP → `BookingService` calls → HTTP. `Main` is still the only place that picks the real classes (now `PostgresReservationStore` and `PostgresRoomCatalog`).
+
+## One request = one transaction
+`HotelApi.UnitOfWork` runs one request's work inside a `TransactionTemplate`, with a fresh store, and calls `saveChanges()` at the end. Either all of a request's changes are saved or none.
+
+## Why BookingService did not change
+It depends on the `ReservationStore` interface (P04). The PostgreSQL store keeps the same promise as the list.
+
+## What is still wrong
+The race: `hasOverlap` then `save` is still check-then-act. Two requests (or two copies of the app) can both see "free". P09.

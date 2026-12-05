@@ -8,8 +8,17 @@ One app, improved practice by practice. Every practice is one commit with a git 
 | P04 | Refactor | Maven project, SOLID: two interfaces, one class per file, 10 tests, R6 | [P04](docs/practice-log/P04.md) |
 | P05 | Contexts | Docs only: quality scenarios S1–S6, four bounded contexts, rule owners, context map | [P05](docs/practice-log/P05.md) |
 | P06 | Modules | Four modules with public contracts + internal code, ArchUnit border tests, ADR-001 | [P06](docs/practice-log/P06.md) |
+| P07 | API + PostgreSQL | HTTP API (3 endpoints, problem details, pagination), PostgreSQL store, Docker, 27 tests | [P07](docs/practice-log/P07.md) |
 
-## Run
+## Run (from P07: Spring Boot + Docker)
+```bash
+docker compose up -d --wait          # PostgreSQL (set HOTEL_DB_PORT=15432 if 5432 is taken)
+mvn -q test
+mvn -q package && java -jar target/hotel-booking-1.0.jar --demo
+mvn -q spring-boot:run                # API on http://localhost:5080
+```
+
+## Run (P03-P06)
 ```bash
 mvn -q test
 mvn -q compile

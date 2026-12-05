@@ -1,23 +1,35 @@
-// P06 · Hotel booking: the P04 app as a modular monolith with four modules
-// (rooms, reservations, payments, notifications). Behaviour is unchanged.
-// mvn -q compile
-// java -cp target/classes hotelbooking.Main          -> the normal demo
-// java -cp target/classes hotelbooking.Main --race   -> two guests book the same room at the same moment
+// P07 · Hotel booking: the P06 app behind an HTTP API, with its reservations in PostgreSQL.
+// mvn -q spring-boot:run                              -> the API on http://localhost:5080 (first: docker compose up -d)
+// java -jar target/hotel-booking-1.0.jar --demo       -> the P06 demo, with the data in lists (after mvn -q package)
+// java -jar target/hotel-booking-1.0.jar --race       -> two guests book the same room at the same moment
 package hotelbooking;
 
 import java.time.LocalDate;
 import java.util.List;
 import java.util.stream.Collectors;
+import hotelbooking.api.HotelApi;
 import hotelbooking.notifications.internal.EmailNotificationSender;
 import hotelbooking.reservations.BookingResult;
 import hotelbooking.reservations.BookingService;
 import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Guest;
 import hotelbooking.reservations.internal.InMemoryReservationStore;
+import hotelbooking.reservations.internal.PostgresReservationStore;
 import hotelbooking.rooms.Room;
 import hotelbooking.rooms.RoomCatalog;
 import hotelbooking.rooms.internal.InMemoryRoomCatalog;
+import hotelbooking.rooms.internal.PostgresRoomCatalog;
+import jakarta.persistence.EntityManager;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.SpringBootConfiguration;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.transaction.support.TransactionTemplate;
 
+// Spring Boot starts the web server and connects to PostgreSQL (application.properties);
+// hotelApi below is the wiring that hands it the endpoints.
+@SpringBootConfiguration
+@EnableAutoConfiguration
 public class Main {
     static final Room R7 = new Room("R7", "Standard");
     static final Room R8 = new Room("R8", "Deluxe");
@@ -25,20 +37,35 @@ public class Main {
     static final Guest OMAR = new Guest("Omar", "omar@example.com");
     static final Guest NORA = new Guest("Nora", "nora@example.com");
 
-    // The wiring: Main is the ONLY app class allowed to name the modules' internal classes.
+    // The wiring: the only app class that names the internal classes of the modules.
     static final RoomCatalog CATALOG = new InMemoryRoomCatalog(List.of(R7, R8));
 
     public static void main(String[] args) throws InterruptedException {
-        if (List.of(args).contains("--race")) runRace(); else runDemo();
+        if (List.of(args).contains("--race")) runRace();
+        else if (List.of(args).contains("--demo")) runDemo();
+        else SpringApplication.run(Main.class, args);
+    }
+
+    // The wiring for the web app.
+    @Bean
+    HotelApi hotelApi(EntityManager db, TransactionTemplate transactions) {
+        List<Room> rooms = new PostgresRoomCatalog(db).all();
+        EmailNotificationSender email = new EmailNotificationSender();
+        // One request: a fresh store in its own transaction; save what changed at the end.
+        HotelApi.UnitOfWork unitOfWork = work -> transactions.execute(transaction -> {
+            PostgresReservationStore store = new PostgresReservationStore(db, rooms);
+            var result = work.apply(new BookingService(rooms, store, email));
+            store.saveChanges();
+            return result;
+        });
+        return new HotelApi(rooms, unitOfWork);
     }
 
     static void runDemo() {
-        // The composition root: the one place that chooses the real catalog, store and sender.
         InMemoryReservationStore store = new InMemoryReservationStore();
         EmailNotificationSender email = new EmailNotificationSender();
         BookingService service = new BookingService(CATALOG.all(), store, email);
 
-        // These nine lines must stay identical to P03 - refactoring must not change behaviour.
         System.out.println("Free rooms 12-14 Nov: " + names(service.findFreeRooms(nov(12, 14))));
         System.out.println("Maya books R7 12-14 Nov: " + service.reserve(MAYA, R7, nov(12, 14)));
         System.out.println("Omar books R7 13-15 Nov: " + service.reserve(OMAR, R7, nov(13, 15)));
@@ -72,10 +99,9 @@ public class Main {
         System.out.println("Omar: " + results[1]);
         int confirmed = store.countConfirmed(R7, stay);
         System.out.println("Confirmed reservations for R7 on 12-14 Nov: " + confirmed);
-        // Still a double booking: refactoring changes structure, not behaviour. P09 fixes it.
         System.out.println(confirmed > 1
-                ? "Double booking! Both requests checked before either one saved."
-                : "Only one guest has R7.");
+            ? "Double booking! Both requests checked before either one saved."
+            : "Only one guest has R7.");
     }
 
     static DateRange nov(int checkIn, int checkOut) {

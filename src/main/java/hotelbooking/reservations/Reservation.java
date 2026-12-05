@@ -26,6 +26,15 @@ public class Reservation {
         return guest;
     }
 
+    // P07: the PostgreSQL store needs to read the room and the stay to write a row.
+    public Room room() {
+        return room;
+    }
+
+    public DateRange stay() {
+        return stay;
+    }
+
     public ReservationStatus status() {
         return status;
     }

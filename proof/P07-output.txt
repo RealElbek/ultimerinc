@@ -1,0 +1,82 @@
+# P07 proof - run on Sat Dec  5 14:29:11 +05 2026 - openjdk version "25" 2025-09-16
+
+## docker compose up -d --wait
+ Container hotel-booking-db-1 Recreated 
+ Container hotel-booking-db-1 Starting 
+ Container hotel-booking-db-1 Started 
+ Container hotel-booking-db-1 Waiting 
+ Container hotel-booking-db-1 Healthy 
+
+## mvn test
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.093 s -- in hotelbooking.ImportBorderTests
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.059 s -- in hotelbooking.BookingServiceTests
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.113 s -- in hotelbooking.ApiTests
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.084 s -- in hotelbooking.MyApiEdgeCaseTests
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.159 s -- in hotelbooking.ArchitectureTests
+[INFO] Tests run: 27, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::staticFieldBase has been called by com.google.inject.internal.aop.HiddenClassDefiner (file:/Users/macbook/Desktop/advanced/_tools/apache-maven-3.9.11/lib/guice-5.1.0-classes.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.inject.internal.aop.HiddenClassDefiner
+WARNING: sun.misc.Unsafe::staticFieldBase will be removed in a future release
+
+## java -jar target/hotel-booking-1.0.jar --demo
+Free rooms 12-14 Nov: R7, R8
+Maya books R7 12-14 Nov: Accepted R101
+Omar books R7 13-15 Nov: Unavailable
+Nora books R7 14-16 Nov: Accepted R102
+Omar books R8 15-15 Nov: InvalidDates
+Free rooms 12-14 Nov: R8
+Maya cancels R101: True
+Free rooms 12-14 Nov: R7, R8
+Confirmation emails sent: 2
+View R101: Maya, R7, 12-14 Nov, Cancelled
+
+## java -jar target/hotel-booking-1.0.jar --race
+Maya and Omar both book R7 for 12-14 Nov at the same moment...
+Maya: Accepted R101
+Omar: Accepted R102
+Confirmed reservations for R7 on 12-14 Nov: 2
+Double booking! Both requests checked before either one saved.
+
+## empty the reservations table so the ids start at R101
+DELETE 0
+
+## start the API ()
+API up after 7s (pid 43473)
+
+GET /rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14
+200
+{"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number":"R7","type":"Standard"},{"number":"R8","type":"Deluxe"}],"next":null}
+
+POST /reservations  (body: docs/requests/maya-r7.json)
+201
+{"id":"R101","status":"Confirmed","notificationFailed":false}
+
+POST /reservations  (body: docs/requests/omar-r7.json)
+409
+{"title":"Unavailable","status":409,"detail":"The room is booked for at least one night of this stay."}
+
+POST /reservations  (body: docs/requests/omar-r8.json)
+400
+{"title":"InvalidDates","status":400,"detail":"checkOut must be after checkIn."}
+
+GET /rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14
+200
+{"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number":"R8","type":"Deluxe"}],"next":null}
+
+DELETE /reservations/R101
+204
+
+
+DELETE /reservations/R101
+404
+{"title":"NotFound","status":404,"detail":"There is no confirmed reservation R101."}
+
+## the rows in PostgreSQL
+  id  | guest_name | room |  check_in  | check_out  |  status   
+------+------------+------+------------+------------+-----------
+ R101 | Maya       | R7   | 2026-11-12 | 2026-11-14 | Cancelled
+(1 row)
+
+API stopped
