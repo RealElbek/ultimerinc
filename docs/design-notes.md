@@ -90,3 +90,9 @@ The rule moved into PostgreSQL: `EXCLUDE USING gist (room WITH =, daterange(chec
 It works for one process only. Proven: two instances (5080, 5081) — the database still refused the second booking.
 ## Measured
 100 pairs at once → 0 double bookings (S2 met).
+
+# P10 design notes
+- The booking used to wait for the email (1 s each). Now `QueuedNotificationSender` puts the `Confirmation` on an `ArrayBlockingQueue(10)` with `offer` and returns at once; a worker thread sends it.
+- Full queue → the email is refused and counted (`notificationsRejected`), the booking still succeeds.
+- Measured: 30 bookings, slowest 291 ms, 11 emails accepted / 19 refused with 1 worker; 14 / 16 with 4 workers.
+- Open risk: queued emails die with the process (fixed by the outbox in P12c).

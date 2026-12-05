@@ -1,0 +1,78 @@
+# P10 proof - run on Sat Dec  5 16:26:35 +05 2026 - openjdk version "25" 2025-09-16
+
+## docker compose up -d --wait
+ Container hotel-booking-cache-1 Running 
+ Container hotel-booking-db-1 Waiting 
+ Container hotel-booking-cache-1 Waiting 
+ Container hotel-booking-cache-1 Healthy 
+ Container hotel-booking-db-1 Healthy 
+
+## mvn test
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.169 s -- in hotelbooking.MyConcurrencyTests
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.029 s -- in hotelbooking.ImportBorderTests
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.116 s -- in hotelbooking.MyQueueTests
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.040 s -- in hotelbooking.BookingServiceTests
+[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.830 s -- in hotelbooking.ApiTests
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.073 s -- in hotelbooking.MyApiEdgeCaseTests
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.271 s -- in hotelbooking.ArchitectureTests
+[INFO] Tests run: 38, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::staticFieldBase has been called by com.google.inject.internal.aop.HiddenClassDefiner (file:/Users/macbook/Desktop/advanced/_tools/apache-maven-3.9.11/lib/guice-5.1.0-classes.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.inject.internal.aop.HiddenClassDefiner
+WARNING: sun.misc.Unsafe::staticFieldBase will be removed in a future release
+
+## java -jar target/hotel-booking-1.0.jar --demo
+Free rooms 12-14 Nov: R7, R8
+Maya books R7 12-14 Nov: Accepted R101
+Omar books R7 13-15 Nov: Unavailable
+Nora books R7 14-16 Nov: Accepted R102
+Omar books R8 15-15 Nov: InvalidDates
+Free rooms 12-14 Nov: R8
+Maya cancels R101: True
+Free rooms 12-14 Nov: R7, R8
+Confirmation emails sent: 2
+View R101: Maya, R7, 12-14 Nov, Cancelled
+
+## java -jar target/hotel-booking-1.0.jar --race
+Maya and Omar both book R7 for 12-14 Nov at the same moment...
+Maya: Accepted R101
+Omar: Unavailable
+Confirmed reservations for R7 on 12-14 Nov: 1
+Only one guest has R7.
+
+## burst of 30 bookings, HOTEL_EMAIL_SECONDS=1, queue 10, HOTEL_WORKERS=1
+
+## start the API (HOTEL_EMAIL_SECONDS=1 HOTEL_WORKERS=1)
+API up after 9s (pid 45914)
+Sending 30 bookings, one after another...
+
+Accepted: 30
+Rejected: 0
+Slowest booking: 291 ms
+Total: 0.6 s
+
+GET /stats
+{"searches":0,"databaseQueries":90,"cacheHits":0,"cacheMisses":0,"notificationsAccepted":11,"notificationsRejected":19,"notificationsCompleted":0,"notificationsQueued":10}
+
+GET /stats, 12 seconds later
+{"searches":0,"databaseQueries":90,"cacheHits":0,"cacheMisses":0,"notificationsAccepted":11,"notificationsRejected":19,"notificationsCompleted":11,"notificationsQueued":0}
+API stopped
+
+## burst of 30 bookings, HOTEL_EMAIL_SECONDS=1, queue 10, HOTEL_WORKERS=4
+
+## start the API (HOTEL_EMAIL_SECONDS=1 HOTEL_WORKERS=4)
+API up after 8s (pid 45951)
+Sending 30 bookings, one after another...
+
+Accepted: 30
+Rejected: 0
+Slowest booking: 279 ms
+Total: 0.6 s
+
+GET /stats
+{"searches":0,"databaseQueries":90,"cacheHits":0,"cacheMisses":0,"notificationsAccepted":14,"notificationsRejected":16,"notificationsCompleted":0,"notificationsQueued":10}
+
+GET /stats, 12 seconds later
+{"searches":0,"databaseQueries":90,"cacheHits":0,"cacheMisses":0,"notificationsAccepted":14,"notificationsRejected":16,"notificationsCompleted":14,"notificationsQueued":0}
+API stopped

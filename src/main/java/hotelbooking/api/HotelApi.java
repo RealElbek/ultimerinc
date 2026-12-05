@@ -1,5 +1,6 @@
 package hotelbooking.api;
 
+import hotelbooking.notifications.CountingNotificationSender;
 import hotelbooking.reservations.BookingResult;
 import hotelbooking.reservations.BookingService;
 import hotelbooking.reservations.DateRange;
@@ -54,12 +55,19 @@ public class HotelApi {
     private final UnitOfWork unitOfWork;
     private final Stats stats;
     private final AvailabilityCache cache;
+    private final CountingNotificationSender notifications;
 
     public HotelApi(List<Room> rooms, UnitOfWork unitOfWork, Stats stats, AvailabilityCache cache) {
+        this(rooms, unitOfWork, stats, cache, null);
+    }
+
+    public HotelApi(List<Room> rooms, UnitOfWork unitOfWork, Stats stats, AvailabilityCache cache,
+                    CountingNotificationSender notifications) {
         this.rooms = rooms;
         this.unitOfWork = unitOfWork;
         this.stats = stats;
         this.cache = cache;
+        this.notifications = notifications;
     }
 
     static ResponseEntity<?> problem(int status, String title, String detail) {
@@ -101,7 +109,7 @@ public class HotelApi {
 
     @GetMapping("/stats")
     public ResponseEntity<?> readStats() {
-        return ResponseEntity.ok(stats.counts());
+        return ResponseEntity.ok(notifications == null ? stats.counts() : stats.counts(notifications.counts()));
     }
 
     @GetMapping("/rooms/availability")

@@ -12,6 +12,7 @@ import hotelbooking.api.CountingReservationStore;
 import hotelbooking.api.HotelApi;
 import hotelbooking.api.Stats;
 import hotelbooking.notifications.internal.EmailNotificationSender;
+import hotelbooking.notifications.internal.QueuedNotificationSender;
 import hotelbooking.reservations.BookingResult;
 import hotelbooking.reservations.BookingService;
 import hotelbooking.reservations.DateRange;
@@ -55,7 +56,21 @@ public class Main {
     @Bean
     HotelApi hotelApi(EntityManager db, TransactionTemplate transactions, StringRedisTemplate redis) {
         List<Room> rooms = new PostgresRoomCatalog(db).all();
-        EmailNotificationSender email = new EmailNotificationSender();
+        // P10: the mail server is slow, and the booking no longer waits for it.
+        // HOTEL_EMAIL_SECONDS makes the sender as slow as a real one; the queue is what keeps that
+        // out of the request.
+        EmailNotificationSender email = new EmailNotificationSender(
+                Double.parseDouble(System.getenv().getOrDefault("HOTEL_EMAIL_SECONDS", "0")));
+        QueuedNotificationSender notifications = new QueuedNotificationSender(email,
+                Integer.parseInt(System.getenv().getOrDefault("HOTEL_QUEUE_CAPACITY", "10")),
+                Integer.parseInt(System.getenv().getOrDefault("HOTEL_WORKERS", "1")));
+        // P10 Step 6: drain the queue before the worker stops, so a polite shutdown owes nobody an
+        // email. Nothing here helps with kill -9: see docs/queue-trace.md.
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            System.out.println("Draining the notification queue...");
+            notifications.close(true);
+            System.out.println("Notification worker stopped. " + notifications.counts());
+        }));
         Stats stats = new Stats();
         try (RedisConnection connection = redis.getRequiredConnectionFactory().getConnection()) {
             connection.ping(); // stop here if Redis is not running
@@ -68,7 +83,7 @@ public class Main {
         // One request: a fresh store in its own transaction, counted for GET /stats; save what changed at the end.
         HotelApi.UnitOfWork unitOfWork = work -> transactions.execute(transaction -> {
             PostgresReservationStore store = new PostgresReservationStore(db, rooms);
-            var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), email, slowStepMs));
+            var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), notifications, slowStepMs));
             if (store.wasRefused()) {
                 // The booking rule refused a save, so PostgreSQL has aborted this transaction and
                 // no further statement in it can run. Nothing should be written anyway: roll back
@@ -79,7 +94,7 @@ public class Main {
             store.saveChanges();
             return result;
         });
-        return new HotelApi(rooms, unitOfWork, stats, cache);
+        return new HotelApi(rooms, unitOfWork, stats, cache, notifications);
     }
 
     static void runDemo() {
