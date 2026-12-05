@@ -80,3 +80,13 @@ The race: `hasOverlap` then `save` is still check-then-act. Two requests (or two
 - **Cache-aside, TTL 30 s, version key.** Search reads Redis first; a miss reads PostgreSQL and stores "R7,R8". Book/cancel raise `availability:version`, which is part of every key.
 - **Stale result**: without invalidation, a search within 30 s of Maya's booking still showed R7. Harmless for the rule (booking reads PostgreSQL → 409) but confusing for guests. Invalidation fixes it.
 - **Measured** (my Mac): queries 2,000 → 2, p95 8.2 → 5.4 ms. Decision in ADR-002.
+
+# P09 design notes
+## The race, again
+Before: both requests ran `hasOverlap` (false), then both `save`. The gap is between those two calls in `BookingService.reserve`.
+## Fix
+The rule moved into PostgreSQL: `EXCLUDE USING gist (room WITH =, daterange(check_in, check_out, '[)') WITH &&) WHERE (status = 'Confirmed')`. The second INSERT fails; the store turns it into `OverlapRejectedException`; the service answers Unavailable (409).
+## Why not a Java lock?
+It works for one process only. Proven: two instances (5080, 5081) — the database still refused the second booking.
+## Measured
+100 pairs at once → 0 double bookings (S2 met).

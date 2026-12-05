@@ -1,0 +1,97 @@
+# P09 proof - run on Sat Dec  5 15:43:51 +05 2026 - openjdk version "25" 2025-09-16
+
+## docker compose down -v && up (db/init.sql changed, so the database is created again)
+ Network hotel-booking_default Removed 
+ Volume hotel-booking_hotel-data Removed 
+ Container hotel-booking-cache-1 Waiting 
+ Container hotel-booking-db-1 Healthy 
+ Container hotel-booking-cache-1 Healthy 
+
+## mvn test
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.166 s -- in hotelbooking.MyConcurrencyTests
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.042 s -- in hotelbooking.ImportBorderTests
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.065 s -- in hotelbooking.BookingServiceTests
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.482 s -- in hotelbooking.ApiTests
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.081 s -- in hotelbooking.MyApiEdgeCaseTests
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.341 s -- in hotelbooking.ArchitectureTests
+[INFO] Tests run: 33, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::staticFieldBase has been called by com.google.inject.internal.aop.HiddenClassDefiner (file:/Users/macbook/Desktop/advanced/_tools/apache-maven-3.9.11/lib/guice-5.1.0-classes.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.inject.internal.aop.HiddenClassDefiner
+WARNING: sun.misc.Unsafe::staticFieldBase will be removed in a future release
+
+## java -jar target/hotel-booking-1.0.jar --demo
+Free rooms 12-14 Nov: R7, R8
+Maya books R7 12-14 Nov: Accepted R101
+Omar books R7 13-15 Nov: Unavailable
+Nora books R7 14-16 Nov: Accepted R102
+Omar books R8 15-15 Nov: InvalidDates
+Free rooms 12-14 Nov: R8
+Maya cancels R101: True
+Free rooms 12-14 Nov: R7, R8
+Confirmation emails sent: 2
+View R101: Maya, R7, 12-14 Nov, Cancelled
+
+## java -jar target/hotel-booking-1.0.jar --race
+Maya and Omar both book R7 for 12-14 Nov at the same moment...
+Maya: Accepted R101
+Omar: Unavailable
+Confirmed reservations for R7 on 12-14 Nov: 1
+Only one guest has R7.
+
+## the race over HTTP, one instance, HOTEL_SLOW_STEP=1
+
+## start the API (HOTEL_SLOW_STEP=1)
+API up after 9s (pid 45034)
+Two bookings for R7, 2026-11-12 to 2026-11-14, sent at the same moment.
+
+Maya -> 201 Created   {"id":"R101","status":"Confirmed","notificationFailed":false}
+Omar -> 409 Conflict  {"title":"Unavailable","status":409,"detail":"The room is booked for at least one night of this stay."}
+
+Confirmed reservations for R7 on 12-14 Nov: 1
+CORRECT: one booking was accepted and one was refused.
+
+## the race over HTTP, TWO instances (Omar's request goes to a second copy on port 5081)
+DELETE 1
+
+## start the API (HOTEL_SLOW_STEP=1 HOTEL_PORT=5081)
+API up after 1s (pid 45066)
+Two bookings for R7, 2026-11-12 to 2026-11-14, sent at the same moment.
+Maya -> http://localhost:5080   Omar -> http://localhost:5081
+
+Maya -> 201 Created   {"id":"R103","status":"Confirmed","notificationFailed":false}
+Omar -> 409 Conflict  {"title":"Unavailable","status":409,"detail":"The room is booked for at least one night of this stay."}
+
+Confirmed reservations for R7 on 12-14 Nov: 1
+CORRECT: one booking was accepted and one was refused.
+API stopped
+
+## try to bypass the app: an overlapping INSERT typed straight into psql
+ERROR:  conflicting key value violates exclusion constraint "reservations_no_overlap"
+DETAIL:  Key (room, daterange(check_in, check_out, '[)'::text))=(R7, [2026-11-13,2026-11-15)) conflicts with existing key (room, daterange(check_in, check_out, '[)'::text))=(R7, [2026-11-12,2026-11-14)).
+
+## S2 - my RaceMany: 100 pairs at the same moment, HOTEL_SLOW_STEP=0.2
+DELETE 1
+
+## start the API (HOTEL_SLOW_STEP=0.2)
+API up after 8s (pid 45094)
+100 pairs (200 requests) sent at the same moment in 3.1 s
+pairs with exactly one 201 and one 409: 100
+pairs double-booked (two 201):          0
+pairs with no booking:                   0
+other answers:                           0
+S2 MET: 0 double bookings in 100 pairs.
+API stopped
+
+## the database agrees: no room has two Confirmed reservations sharing a night
+ confirmed_rows | distinct_stays 
+----------------+----------------
+            100 |            100
+(1 row)
+
+ overlapping_pairs 
+-------------------
+                 0
+(1 row)
+

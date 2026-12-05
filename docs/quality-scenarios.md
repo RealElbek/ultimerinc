@@ -87,7 +87,7 @@
 | Scenario | Met today? | Evidence |
 |---|---|---|
 | S1 | Not measured yet | – |
-| S2 | ❌ No | `--race` gives 2 Confirmed for R7 (P03/P04 proof) |
+| S2 | ✅ Yes (since P09) | 100 pairs at once: 100 correct, 0 double bookings (`tools/RaceMany.java`, proof/P09-output.txt) |
 | S3 | ✅ Yes (in-process) | test `a_failed_confirmation_keeps_the_booking` |
 | S4 | Not measured yet | no logins in the app yet |
 | S5 | ✅ Yes | `SmsNotificationSender` added in P04, BookingService untouched |

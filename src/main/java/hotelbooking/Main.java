@@ -63,10 +63,19 @@ public class Main {
         // My improvement: HOTEL_CACHE=off switches the cache off (see api/NoCache.java).
         boolean cacheOff = "off".equalsIgnoreCase(System.getenv("HOTEL_CACHE"));
         AvailabilityCache cache = new AvailabilityCache(cacheOff ? new hotelbooking.api.NoCache() : new AvailabilityCache.RedisKeyValueStore(redis));
+        // Step 1 widens the gap between the check and the save, so the race happens on every run.
+        int slowStepMs = (int) (Double.parseDouble(System.getenv().getOrDefault("HOTEL_SLOW_STEP", "0")) * 1000);
         // One request: a fresh store in its own transaction, counted for GET /stats; save what changed at the end.
         HotelApi.UnitOfWork unitOfWork = work -> transactions.execute(transaction -> {
             PostgresReservationStore store = new PostgresReservationStore(db, rooms);
-            var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), email));
+            var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), email, slowStepMs));
+            if (store.wasRefused()) {
+                // The booking rule refused a save, so PostgreSQL has aborted this transaction and
+                // no further statement in it can run. Nothing should be written anyway: roll back
+                // and let the endpoint answer 409.
+                transaction.setRollbackOnly();
+                return result;
+            }
             store.saveChanges();
             return result;
         });

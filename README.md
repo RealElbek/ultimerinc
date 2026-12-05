@@ -10,6 +10,7 @@ One app, improved practice by practice. Every practice is one commit with a git 
 | P06 | Modules | Four modules with public contracts + internal code, ArchUnit border tests, ADR-001 | [P06](docs/practice-log/P06.md) |
 | P07 | API + PostgreSQL | HTTP API (3 endpoints, problem details, pagination), PostgreSQL store, Docker, 27 tests | [P07](docs/practice-log/P07.md) |
 | P08 | Cache the search | Redis cache-aside (TTL + version invalidation), /stats, measurement tool, HOTEL_CACHE=off switch, 30 tests | [P08](docs/practice-log/P08.md) |
+| P09 | Protect the last seat | Exclusion constraint + sequence fix the race; works across 2 app instances; S2 met (100 pairs, 0 double bookings), 33 tests | [P09](docs/practice-log/P09.md) |
 
 ## Run (from P07: Spring Boot + Docker)
 ```bash

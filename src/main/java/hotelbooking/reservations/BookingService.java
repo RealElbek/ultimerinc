@@ -38,8 +38,15 @@ public class BookingService {
 
         pause(); // does nothing normally; the race demo makes this step slow (check-then-act gap)
 
-        Reservation reservation = new Reservation("R" + (101 + store.count()), guest, room, stay);
-        store.save(reservation);
+        Reservation reservation = new Reservation(store.nextReservationId(), guest, room, stay);
+        try {
+            store.save(reservation);
+        } catch (OverlapRejectedException rejected) {
+            // Another request saved an overlapping reservation after our check and before our save.
+            // The check was honest when it ran; it had simply stopped being true. The guest gets the
+            // same answer either way.
+            return new BookingResult("Unavailable");
+        }
         try {
             // P06: Notifications gets its own message - the five fields it needs, not the Reservation.
             notifications.sendConfirmation(new Confirmation(
